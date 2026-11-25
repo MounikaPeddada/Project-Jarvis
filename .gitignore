@@ -1,8 +1,11 @@
 .env
+.venv/
+venv/
 *.db
 __pycache__/
 *.pyc
 .DS_Store
 sandbox/
 obsidian_vault/
-
+jarvis_trash/
+memory/jarvis_index.db*

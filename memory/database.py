@@ -26,7 +26,8 @@ class DatabaseManager:
     def __init__(self):
         """Initialize database manager."""
         self.db_path = DB_PATH
-        self._connection = None
+        if not hasattr(self, "_connection"):
+            self._connection = None
         self._ensure_db_exists()
     
     def _ensure_db_exists(self):
@@ -246,7 +247,7 @@ def recall(category: Optional[str] = None) -> str:
         logger.error(f"Failed to recall facts: {str(e)}")
         return f"❌ Failed to recall: {str(e)}"
 
-def get_history(limit: int = 100) -> str:  # Keep -> str
+def get_history(limit: int = 10) -> str:  # Keep -> str
     """
     Get recent history entries and return as formatted string.
     

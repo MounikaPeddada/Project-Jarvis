@@ -114,7 +114,7 @@ TOOLS_LIST = [
         "input_schema": {
             "type": "object",
             "properties": {
-                "limit": {"type": "integer", "description": "Number of entries to show (default: 100)"}
+                "limit": {"type": "integer", "description": "Number of entries to show (default: 10)"}
             }
         }
     }
@@ -142,4 +142,10 @@ TOOL_FUNCTIONS = {
     
     # Phase 2 - History
     "get_history": get_history
+
+    
 }
+
+from tools.fs import FILE_TOOLS_LIST, FILE_TOOL_FUNCTIONS
+TOOLS_LIST.extend(FILE_TOOLS_LIST)
+TOOL_FUNCTIONS.update(FILE_TOOL_FUNCTIONS)

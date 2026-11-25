@@ -12,14 +12,26 @@ logger = logging.getLogger(__name__)
 
 from dotenv import load_dotenv
 
-# Add parent directory to path
+# ✅ MUST BE BEFORE LOCAL IMPORTS
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+# ✅ NOW local imports will work
+from tools.fs.finder import get_index
 from tools.tool_registry import TOOLS_LIST, TOOL_FUNCTIONS
 from memory.database import log_interaction, init_database
 from memory.obsidian_sync import ObsidianSync
 from brain.brain import call_llm, check_server, warm_up
-from brain.prompts import build_system_prompt, describe_tools
+
+# Phase 3 Security imports
+from tools.fs import FILE_TOOL_NAMES
+from tools.fs.confirm import confirm_manager
+from brain.prompts import (
+    build_system_prompt, 
+    describe_tools, 
+    looks_like_file_request,
+    FILE_EXAMPLES, 
+    FILE_RULES
+)
 from brain.router import route
 
 load_dotenv()
@@ -27,12 +39,13 @@ load_dotenv()
 MAX_INPUT_LENGTH = 1000
 API_TIMEOUT = 30.0 
 
-# Tools whose result is already a friendly sentence: skip the 2nd LLM call
 DIRECT_TOOLS = {
     "get_time", "get_date", "remember", "recall",
     "add_task", "list_tasks", "complete_task", "get_history",
-    "echo", # ✅ Added echo here to skip the second LLM call
+    "echo",
 }
+DIRECT_TOOLS |= FILE_TOOL_NAMES
+
 
 @dataclass
 class ToolCall:
@@ -56,14 +69,12 @@ class ToolValidator:
 
 
 class ToolCallParser:
-    """Robust parser that uses JSON decoder to find tool calls anywhere in text."""
     @staticmethod
     def _as_calls(data) -> List[ToolCall]:
         items = data if isinstance(data, list) else [data]
         calls = []
         for item in items:
             if isinstance(item, dict) and isinstance(item.get("tool"), str):
-                # Handle both 'args' and 'arguments', and missing args
                 args = item.get("args", item.get("arguments"))
                 calls.append(ToolCall(tool=item["tool"], args=args if isinstance(args, dict) else {}))
         return calls
@@ -90,7 +101,6 @@ class ToolCallParser:
 TYPE_CASTS = {"integer": int, "number": float, "string": str}
 
 def clean_args(tool_name: str, args: Dict[str, Any]) -> Dict[str, Any]:
-    """Drop hallucinated args and cast values to the schema's types."""
     schema = next((t for t in TOOLS_LIST if t["name"] == tool_name), None)
     if not schema:
         return args
@@ -111,7 +121,6 @@ class ToolBatcher:
     @staticmethod
     async def execute_tool_async(tool_name: str, tool_args: Dict[str, Any]) -> Tuple[str, Any]:
         try:
-            # Clean and cast args before validating
             tool_args = clean_args(tool_name, tool_args)
             
             is_valid, error_msg = ToolValidator.validate(tool_name, tool_args)
@@ -128,7 +137,6 @@ class ToolBatcher:
 
     @staticmethod
     async def execute_tools_in_parallel(tool_calls: List[ToolCall]) -> List[Tuple[str, Any]]:
-        # Return a list of tuples instead of a dict to prevent overwriting duplicate tools
         if not tool_calls:
             return []
         return list(await asyncio.gather(
@@ -138,20 +146,24 @@ class ToolBatcher:
 
 class JarvisAgent:
     def __init__(self):
-        # 1. Check if Ollama is running
         check_server()
-        
-        # 2. Initialize SQLite database
         init_database()
         
-        # 3. 🔥 Load the model into VRAM so the first command is fast
+        # Start file indexer
+        logger.info(get_index().start_background())
+        
         warm_up()
         
-        # 4. Setup the parsers and prompts
         self.parser = ToolCallParser()
         self.batcher = ToolBatcher()
-        self.system_prompt = build_system_prompt(describe_tools(TOOLS_LIST))
-        logger.info("🦾 Jarvis Agent initialized")
+        
+        base_tools = [t for t in TOOLS_LIST if t["name"] not in FILE_TOOL_NAMES]
+        file_tools = [t for t in TOOLS_LIST if t["name"] in FILE_TOOL_NAMES]
+        
+        self.base_prompt = build_system_prompt(describe_tools(base_tools))
+        self.file_prompt = build_system_prompt(describe_tools(file_tools), FILE_EXAMPLES, FILE_RULES)
+        
+        logger.info("🦾 Jarvis Agent initialized with Phase 3 Security")
 
     def _sanitize_input(self, user_input: str) -> Tuple[bool, str]:
         if not user_input:
@@ -167,16 +179,22 @@ class JarvisAgent:
 
         logger.info(f"Processing command: {sanitized[:100]}...")
 
-        # Router: zero LLM calls for simple commands
+        if confirm_manager.has_pending():
+            outcome = confirm_manager.handle(sanitized)
+            if outcome is not None:
+                log_interaction(command=sanitized, tool_called="confirm", result=outcome)
+                return outcome
+
         local_result = route(sanitized)
         if local_result:
             logger.info("⚡ Handled by local router")
             log_interaction(command=sanitized, tool_called="router", result=local_result)
             return local_result
 
-        # Ollama brain: for everything the router can't handle
         try:
-            response_text = call_llm(sanitized, system=self.system_prompt, temperature=0.1)
+            system_prompt = self.file_prompt if looks_like_file_request(sanitized) else self.base_prompt
+            
+            response_text = call_llm(sanitized, system=system_prompt, temperature=0.1)
             tool_calls = self.parser.parse(response_text)
 
             if tool_calls:
@@ -189,14 +207,17 @@ class JarvisAgent:
                     tools_used = ', '.join([tc.tool for tc in tool_calls])
                     results_str = "\n".join(f"{tool}: {result}" for tool, result in results)
 
-                    # ✅ Check if any tool failed and report it honestly!
+                    if confirm_manager.has_pending():
+                        question = confirm_manager.prompt()
+                        log_interaction(command=sanitized, tool_called=tools_used, result=question)
+                        return question
+
                     failed = [r for _, r in results
                               if isinstance(r, str) and r.startswith(("Error", "Unknown tool", "❌"))]
                     if failed:
                         log_interaction(command=sanitized, tool_called=tools_used, result=results_str, error=failed[0])
                         return f"Sorry ma'am, that failed: {failed[0]}"
 
-                    # Single simple tool: its result is already a clean sentence
                     if len(tool_calls) == 1 and tool_calls[0].tool in DIRECT_TOOLS:
                         final_response = str(results[0][1])
                     else:
@@ -270,6 +291,5 @@ if __name__ == "__main__":
         agent.run_interactive()
     except Exception as e:
         print(f"\n❌ FATAL STARTUP ERROR: {e}")
-        # ✅ This line prevents the window from closing instantly so you can read the error!
         input("\nPress Enter to close this window...") 
         sys.exit(1)
