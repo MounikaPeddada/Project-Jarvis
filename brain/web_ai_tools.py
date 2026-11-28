@@ -1,27 +1,27 @@
 """
 web_ai_tools.py (v2.1) - ask your own logged-in web AI accounts through a real browser.
- 
+
     ask_chatgpt / ask_deepseek / ask_gemini / ask_claude (prompt, new_chat=True, attachments=())
     ask_with_fallback(prompt)  -> (provider, answer)   DeepSeek -> ChatGPT -> Gemini -> Claude (last)
     ask_followup(prompt)       -> continues the SAME chat with the provider that answered last
- 
+
 WHICH BROWSER (JARVIS_WEB_BROWSER):
     chrome  (default)  your installed Google Chrome, started NORMALLY (no automation flags) with its own
                        profile in browser_profile/chrome; Jarvis attaches to it over a local debug port.
     msedge             same thing with Microsoft Edge.
     firefox            Playwright's patched Firefox ("Nightly"). Many sites (Google sign-in, Cloudflare)
                        detect it and refuse logins, so use it only if you have no Chrome/Edge.
- 
+
 Setup (once):
     python -m pip install playwright            # the driver only; you do NOT need `playwright install`
     python brain/web_ai_tools.py --login deepseek     # a normal Chrome opens: log in, then CLOSE the window
     (repeat for chatgpt, gemini, claude)
     python brain/web_ai_tools.py --check              # tests every site and says exactly what broke
 Your logins live in browser_profile/<browser> (keep browser_profile/ out of Git and out of synced folders).
- 
+
 SECURITY NOTE: while Jarvis's browser is open, its debug port (127.0.0.1 only) lets any program on this PC
 drive your logged-in accounts. Close that browser when you aren't using Jarvis.
- 
+
 What v2 adds over v1
   * several fallback selectors per site, so a small page change doesn't break everything
   * fails FAST (no chat box in 12 s, no reply text in 45 s) and saves a screenshot + page HTML of the
@@ -33,7 +33,7 @@ Threading: all Playwright work runs on ONE dedicated worker thread, so the ask_*
 called from anywhere (including inside your agent's asyncio loop).
 """
 from __future__ import annotations
- 
+
 import argparse
 import atexit
 import base64
@@ -42,6 +42,7 @@ import logging
 import mimetypes
 import os
 import queue
+import re
 import shutil
 import socket
 import subprocess
@@ -52,14 +53,14 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
- 
+
 from playwright.sync_api import BrowserContext, Page
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 from playwright.sync_api import sync_playwright
- 
+
 log = logging.getLogger(__name__)
- 
+
 # ------------------------------------------------------------------ settings
 _PROJECT_ROOT = Path(__file__).resolve().parents[1]          # save this file in brain/
 PROFILE_ROOT = Path(os.getenv("JARVIS_BROWSER_PROFILE", _PROJECT_ROOT / "browser_profile"))
@@ -73,36 +74,36 @@ USAGE_FILE = PROFILE_ROOT / "usage.json"                     # daily Claude coun
 HEADLESS = os.getenv("JARVIS_WEB_HEADLESS", "0") == "1"      # a visible window is the more reliable default
 CLAUDE_DAILY_LIMIT = int(os.getenv("JARVIS_CLAUDE_DAILY_LIMIT", "5"))
 DEFAULT_TIMEOUT_S = 120.0
-BOX_TIMEOUT_MS = 12_000                                      # no chat box after 12 s = logged out / page changed
+BOX_TIMEOUT_MS = 30_000                                      # no chat box after 30 s = logged out / page changed
 FIRST_TEXT_TIMEOUT_S = 45.0                                  # no reply text after 45 s = reply selector is wrong
 COOLDOWN_S = 600                                             # skip a provider for 10 min after it fails
 MAX_DEBUG_FILES = 30
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
- 
- 
+
+
 # -------------------------------------------------------------------- errors
 class WebAIError(RuntimeError):
     """Anything that stops a web AI from answering."""
- 
- 
+
+
 class NotLoggedInError(WebAIError):
     """The chat box never appeared (logged out, captcha, or the page changed)."""
- 
- 
+
+
 class ReplyTimeout(WebAIError):
     def __init__(self, message: str, partial: str = ""):
         super().__init__(message)
         self.partial = partial
- 
- 
+
+
 class DailyLimitReached(WebAIError):
     pass
- 
- 
+
+
 class AllProvidersFailed(WebAIError):
     pass
- 
- 
+
+
 # --------------------------------------------------------------- site config
 @dataclass(frozen=True)
 class Site:
@@ -120,12 +121,16 @@ class Site:
     # For sites with no <input type=file> until you press "+": each flow is a chain of clicks (open the
     # menu, ..., click "Upload files"); the LAST click is the one that opens the file picker.
     attach_flows: Tuple[Tuple[str, ...], ...] = ()
- 
- 
+
+
 # ChatGPT: the long-standing test-ids. Verified logic, but sites change their pages.
 CHATGPT = Site(
     key="chatgpt", label="ChatGPT", url="https://chatgpt.com/",
-    input_sels=("#prompt-textarea",),
+    input_sels=("#prompt-textarea",
+                'div.ProseMirror[contenteditable="true"]',
+                'textarea[placeholder*="Ask" i]',
+                '[contenteditable="true"][role="textbox"]',
+                'div[contenteditable="true"]'),
     send_sels=('button[data-testid="send-button"]',),
     stop_sels=('button[data-testid="stop-button"]',),
     reply_sels=('[data-message-author-role="assistant"]',),
@@ -162,10 +167,10 @@ CLAUDE = Site(
     stop_sels=('button[aria-label="Stop response"]',),
     reply_sels=("div.font-claude-message", '[data-testid="assistant-message"]'),
 )
- 
+
 SITES: Dict[str, Site] = {s.key: s for s in (CHATGPT, DEEPSEEK, GEMINI, CLAUDE)}
- 
- 
+
+
 # ------------------------------------------- "is the answer finished?" logic
 def wait_until_done(
     read_state: Callable[[], Tuple[str, bool]],
@@ -201,8 +206,8 @@ def wait_until_done(
                                "(the reply selector probably no longer matches the page).")
         sleep(poll_s)
     raise ReplyTimeout(f"No finished answer after {timeout_s:.0f}s.", partial=last_text)
- 
- 
+
+
 # ------------------------------------------------- real Chrome / Edge helpers
 def _find_browser() -> Optional[str]:
     """Path of the installed Chrome/Edge (or None). Override with JARVIS_WEB_BROWSER_PATH."""
@@ -225,8 +230,8 @@ def _find_browser() -> Optional[str]:
         if found:
             return found
     return None
- 
- 
+
+
 def _cdp_up() -> bool:
     """Is Jarvis's browser already running with its debug port open?"""
     try:
@@ -234,8 +239,8 @@ def _cdp_up() -> bool:
             return True
     except OSError:
         return False
- 
- 
+
+
 def _spawn_browser(url: str = "about:blank", debug_port: Optional[int] = None) -> subprocess.Popen:
     """Start the real browser normally (no Playwright, no automation flags) on Jarvis's own profile."""
     exe = _find_browser()
@@ -252,19 +257,19 @@ def _spawn_browser(url: str = "about:blank", debug_port: Optional[int] = None) -
             args.append("--headless=new")
     args.append(url)
     return subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
- 
- 
+
+
 # ------------------------------------------------------- browser session
 class _Session:
     """One browser window with your saved logins, kept open between questions."""
- 
+
     def __init__(self) -> None:
         self._pw = None
         self._browser = None                     # set in real-browser (CDP) mode
         self._launched = False                   # True if WE started that browser (so we close it on exit)
         self._ctx: Optional[BrowserContext] = None
         self._pages: Dict[str, Page] = {}
- 
+
     def _attach_real_browser(self) -> BrowserContext:
         """Start (if needed) your real Chrome/Edge and attach to it. Logins are the ones you made by hand."""
         self._pw = sync_playwright().start()
@@ -290,7 +295,7 @@ class _Session:
             raise WebAIError(f"Couldn't attach to {BROWSER_TYPE} ({e})") from e
         log.info("Attached to %s (profile %s)", BROWSER_TYPE, PROFILE_DIR)
         return self._browser.contexts[0] if self._browser.contexts else self._browser.new_context()
- 
+
     def context(self) -> BrowserContext:
         if self._ctx is None:
             if BROWSER_TYPE in REAL_BROWSERS:
@@ -311,7 +316,7 @@ class _Session:
                 ) from e
             log.info("Opened %s with profile %s", BROWSER_TYPE, PROFILE_DIR)
         return self._ctx
- 
+
     def page_for(self, site: Site) -> Page:
         page = self._pages.get(site.key)
         if page is not None and not page.is_closed():
@@ -323,7 +328,7 @@ class _Session:
             page = self.context().new_page()
         self._pages[site.key] = page
         return page
- 
+
     def _reset(self) -> None:
         self._pages.clear()
         self._ctx = None
@@ -335,7 +340,7 @@ class _Session:
             except Exception:
                 pass
             self._pw = None
- 
+
     def close(self) -> None:
         try:
             if self._browser is not None:
@@ -351,16 +356,16 @@ class _Session:
         except Exception:
             pass
         self._reset()
- 
- 
+
+
 class _Worker:
     """Runs every Playwright call on one dedicated thread (see module docstring)."""
- 
+
     def __init__(self) -> None:
         self._q: "queue.Queue" = queue.Queue()
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
- 
+
     def _loop(self) -> None:
         while True:
             fn, args, kwargs, fut = self._q.get()
@@ -370,7 +375,7 @@ class _Worker:
                 fut.set_result(fn(*args, **kwargs))
             except BaseException as e:           # hand every error back to the caller
                 fut.set_exception(e)
- 
+
     def run(self, fn, *args, _timeout: Optional[float] = None, **kwargs):
         with self._lock:
             if self._thread is None or not self._thread.is_alive():
@@ -379,7 +384,7 @@ class _Worker:
         fut: Future = Future()
         self._q.put((fn, args, kwargs, fut))
         return fut.result(timeout=_timeout)
- 
+
     def stop(self) -> None:
         """Ask the thread to finish and wait for it, so a later run() starts a clean one."""
         with self._lock:
@@ -388,12 +393,12 @@ class _Worker:
                 self._q.put((None, (), {}, None))
                 thread.join(timeout=5)
             self._thread = None
- 
- 
+
+
 _SESSION = _Session()
 _WORKER = _Worker()
- 
- 
+
+
 def _shutdown() -> None:
     """Close the browser on exit. Never blocks Jarvis for more than ~15 seconds."""
     try:
@@ -403,19 +408,27 @@ def _shutdown() -> None:
             _WORKER.stop()
     except Exception:
         pass
- 
- 
+
+
 atexit.register(_shutdown)
- 
- 
+
+
 # -------------------------------------------------------------- diagnostics
+def _scrub_html(html: str) -> str:
+    """Drop <script>/<style> bodies: they are huge (the 200 KB cap used to cut off the real page) and they
+    hold tokens and account details that shouldn't sit in a debug file."""
+    html = re.sub(r"(?is)<script\b.*?</script>", "", html)
+    html = re.sub(r"(?is)<style\b.*?</style>", "", html)
+    return html[:200_000]
+
+
 def _save_debug(page: Page, site: Site, reason: str) -> Optional[Path]:
     """Screenshot + HTML of the page that just failed, so the broken selector is easy to find."""
     try:
         DEBUG_DIR.mkdir(parents=True, exist_ok=True)
         base = DEBUG_DIR / f"{site.key}_{time.strftime('%Y%m%d-%H%M%S')}"
         page.screenshot(path=str(base.with_suffix(".png")))
-        base.with_suffix(".html").write_text(page.content()[:200_000], encoding="utf-8")
+        base.with_suffix(".html").write_text(_scrub_html(page.content()), encoding="utf-8")
         base.with_suffix(".txt").write_text(reason, encoding="utf-8")
         files = sorted(DEBUG_DIR.glob("*"), key=lambda p: p.stat().st_mtime, reverse=True)
         for old in files[MAX_DEBUG_FILES:]:
@@ -427,8 +440,8 @@ def _save_debug(page: Page, site: Site, reason: str) -> Optional[Path]:
     except Exception as e:                      # diagnostics must never hide the real error
         log.debug("Couldn't save debug files: %s", e)
         return None
- 
- 
+
+
 # ------------------------------------------------------------- the engine
 def _find_box(page: Page, site: Site):
     """The first visible prompt box among the site's candidate selectors."""
@@ -445,16 +458,16 @@ def _find_box(page: Page, site: Site):
         if loc.is_visible():
             return loc
     return union
- 
- 
+
+
 def _counts(page: Page, sels: Sequence[str]) -> Dict[str, int]:
     return {sel: page.locator(sel).count() for sel in sels}
- 
- 
+
+
 def _generating(page: Page, site: Site) -> bool:
     return any(page.locator(sel).first.is_visible() for sel in site.stop_sels)
- 
- 
+
+
 _PASTE_JS = """
 async ({files}) => {
   const dt = new DataTransfer();
@@ -468,8 +481,8 @@ async ({files}) => {
   el.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true}));
 }
 """
- 
- 
+
+
 def _paste_files(page: Page, box, files: Sequence[str]) -> None:
     """Last resort: paste the files into the chat box, exactly like Ctrl+V of an image."""
     payload = []
@@ -479,20 +492,20 @@ def _paste_files(page: Page, box, files: Sequence[str]) -> None:
         payload.append({"name": p.name, "mime": mime, "b64": base64.b64encode(p.read_bytes()).decode("ascii")})
     box.click()
     page.evaluate(_PASTE_JS, {"files": payload})
- 
- 
+
+
 def _attach_files(page: Page, site: Site, box, attachments: Sequence[Path]) -> None:
     """Get the files into the chat: (1) a file input that already exists, (2) the site's upload
     button + the browser's file picker, (3) paste into the chat box."""
     files = [str(p) for p in attachments]
     last_error: Optional[Exception] = None
- 
+
     try:                                                           # 1. an <input type=file> is on the page
         page.locator(site.file_sel).first.set_input_files(files, timeout=5_000)
         return
     except PlaywrightError as e:
         last_error = e
- 
+
     for flow in site.attach_flows:                                 # 2. press the upload button(s)
         try:
             with page.expect_file_chooser(timeout=6_000) as chooser:
@@ -502,15 +515,15 @@ def _attach_files(page: Page, site: Site, box, attachments: Sequence[Path]) -> N
             return
         except PlaywrightError as e:
             last_error = e
- 
+
     try:                                                           # 3. paste
         _paste_files(page, box, files)
         return
     except (PlaywrightError, OSError) as e:
         last_error = e
     raise WebAIError(f"{site.label}: couldn't attach the file ({last_error})")
- 
- 
+
+
 def _ask(site: Site, prompt: str, new_chat: bool, timeout_s: float,
          attachments: Sequence[Path] = ()) -> str:
     """Runs on the worker thread. Steps: open -> find box -> (attach) -> type -> send -> wait -> read."""
@@ -524,14 +537,14 @@ def _ask(site: Site, prompt: str, new_chat: bool, timeout_s: float,
         if shot is not None:
             e.args = (f"{e} [page saved to {shot}]",)
         raise
- 
- 
+
+
 def _ask_on_page(page: Page, site: Site, prompt: str, new_chat: bool, timeout_s: float,
                  attachments: Sequence[Path]) -> str:
     # 0. a follow-up needs the earlier chat to still be open
     if not new_chat and page.url in ("about:blank", ""):
         raise WebAIError(f"{site.label}: the earlier chat is no longer open, so I can't follow up.")
- 
+
     # 1. open a fresh chat (skip the reload when we're already looking at an empty new chat)
     try:
         at_new_chat = page.url.rstrip("/") == site.url.rstrip("/")
@@ -540,16 +553,16 @@ def _ask_on_page(page: Page, site: Site, prompt: str, new_chat: bool, timeout_s:
             page.goto(site.url, wait_until="domcontentloaded")
     except PlaywrightError as e:
         raise WebAIError(f"{site.label}: couldn't open {site.url} ({e})") from e
- 
+
     # 2. the chat box; if it never shows up you are logged out / blocked / the page changed
     box = _find_box(page, site)
     before = _counts(page, site.reply_sels)
- 
+
     # 3. attachments first (so the upload can finish while we type)
     if attachments:
         _attach_files(page, site, box, attachments)
         page.wait_for_timeout(int(site.upload_wait_s * 1000))
- 
+
     # 4. type the prompt (fill() works for <textarea> and contenteditable boxes) and send
     box.click()
     box.fill(prompt)
@@ -562,7 +575,7 @@ def _ask_on_page(page: Page, site: Site, prompt: str, new_chat: bool, timeout_s:
             log.info("%s: send button not clickable, pressing Enter instead", site.key)
     if not sent:
         page.keyboard.press("Enter")
- 
+
     # 5. wait for the answer to finish, then read it
     def read_state() -> Tuple[str, bool]:
         generating = _generating(page, site)
@@ -572,23 +585,23 @@ def _ask_on_page(page: Page, site: Site, prompt: str, new_chat: bool, timeout_s:
             if n > before[sel]:
                 return loc.nth(n - 1).inner_text(), generating
         return "", generating
- 
+
     return wait_until_done(read_state, timeout_s=timeout_s, stable_s=site.stable_s,
                            first_text_timeout_s=FIRST_TEXT_TIMEOUT_S).strip()
- 
- 
+
+
 # --------------------------------------------------- Claude usage counter
 def _load_usage() -> Dict[str, int]:
     try:
         return json.loads(USAGE_FILE.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
- 
- 
+
+
 def _claude_calls_today() -> int:
     return int(_load_usage().get(date.today().isoformat(), 0))
- 
- 
+
+
 def _count_claude_call() -> None:
     today = date.today().isoformat()
     usage = {today: _claude_calls_today() + 1}      # keeping only today's count keeps the file tiny
@@ -597,12 +610,12 @@ def _count_claude_call() -> None:
         USAGE_FILE.write_text(json.dumps(usage), encoding="utf-8")
     except OSError as e:
         log.warning("Couldn't save Claude usage counter: %s", e)
- 
- 
+
+
 # -------------------------------------------------- the public ask_* tools
 _LAST: Dict[str, Optional[str]] = {"provider": None}      # who answered last (for follow-ups)
- 
- 
+
+
 def _ask_site(site: Site, prompt: str, new_chat: bool, timeout_s: float,
               attachments: Sequence[Path] = ()) -> str:
     if site.key == "claude" and _claude_calls_today() >= CLAUDE_DAILY_LIMIT:
@@ -615,38 +628,38 @@ def _ask_site(site: Site, prompt: str, new_chat: bool, timeout_s: float,
         _count_claude_call()
     _LAST["provider"] = site.key
     return answer
- 
- 
+
+
 def ask_chatgpt(prompt: str, new_chat: bool = True, timeout_s: float = DEFAULT_TIMEOUT_S,
                 attachments: Sequence[Path] = ()) -> str:
     """Ask ChatGPT in your logged-in session and return the finished answer text."""
     return _ask_site(CHATGPT, prompt, new_chat, timeout_s, attachments)
- 
- 
+
+
 def ask_deepseek(prompt: str, new_chat: bool = True, timeout_s: float = DEFAULT_TIMEOUT_S,
                  attachments: Sequence[Path] = ()) -> str:
     return _ask_site(DEEPSEEK, prompt, new_chat, timeout_s, attachments)
- 
- 
+
+
 def ask_gemini(prompt: str, new_chat: bool = True, timeout_s: float = DEFAULT_TIMEOUT_S,
                attachments: Sequence[Path] = ()) -> str:
     return _ask_site(GEMINI, prompt, new_chat, timeout_s, attachments)
- 
- 
+
+
 def ask_claude(prompt: str, new_chat: bool = True, timeout_s: float = DEFAULT_TIMEOUT_S,
                attachments: Sequence[Path] = ()) -> str:
     """Last resort: refuses once today's budget (CLAUDE_DAILY_LIMIT) is used up."""
     return _ask_site(CLAUDE, prompt, new_chat, timeout_s, attachments)
- 
- 
+
+
 def ask_followup(prompt: str, timeout_s: float = DEFAULT_TIMEOUT_S) -> Tuple[str, str]:
     """Continue the SAME chat with whoever answered last. Returns (provider, answer)."""
     key = _LAST["provider"]
     if key is None:
         raise WebAIError("There's no earlier web AI conversation to follow up on.")
     return key, _ask_site(SITES[key], prompt, False, timeout_s)
- 
- 
+
+
 # --------------------------------------------------------- fallback chain
 ASKERS: Dict[str, Callable[..., str]] = {
     "chatgpt": ask_chatgpt,
@@ -655,18 +668,18 @@ ASKERS: Dict[str, Callable[..., str]] = {
     "claude": ask_claude,
 }
 DEFAULT_ORDER: Sequence[str] = ("deepseek", "chatgpt", "gemini", "claude")   # Claude stays last
- 
+
 _COOLDOWN: Dict[str, float] = {}
- 
- 
+
+
 def reset_cooldowns() -> None:
     _COOLDOWN.clear()
- 
- 
+
+
 def _cooling(name: str) -> bool:
     return time.time() < _COOLDOWN.get(name, 0.0)
- 
- 
+
+
 def ask_with_fallback(
     prompt: str,
     order: Sequence[str] = DEFAULT_ORDER,
@@ -705,8 +718,8 @@ def ask_with_fallback(
             _COOLDOWN[name] = time.time() + COOLDOWN_S
             errors.append(f"{name}: {e}")
     raise AllProvidersFailed("; ".join(errors) or "No providers to try.")
- 
- 
+
+
 # ----------------------------------------------------------- health check
 def check_site(key: str) -> Tuple[bool, str]:
     """Send a tiny test question and report what worked. Used by `--check`."""
@@ -722,14 +735,14 @@ def check_site(key: str) -> Tuple[bool, str]:
     if "PONG" in answer.upper():
         return True, "works"
     return False, f"replied, but not as expected: {answer[:60]!r}"
- 
- 
+
+
 # ------------------------------------------------------------------- CLI
 def _open_for_login(site_key: str, pause_inspector: bool = False) -> None:
     """Open a window on the saved profile so you can log in by hand (or pick selectors)."""
     site = SITES[site_key]
     PROFILE_DIR.mkdir(parents=True, exist_ok=True)
- 
+
     if BROWSER_TYPE in REAL_BROWSERS:
         if _cdp_up():
             print(f"Jarvis's {BROWSER_TYPE} is already open. Close ALL of its windows first, then run this again.")
@@ -755,7 +768,7 @@ def _open_for_login(site_key: str, pause_inspector: bool = False) -> None:
         proc.wait()
         print("Done. Run:  python brain/web_ai_tools.py --check")
         return
- 
+
     with sync_playwright() as pw:                # Firefox (Playwright build)
         ctx = getattr(pw, BROWSER_TYPE).launch_persistent_context(
             str(PROFILE_DIR), headless=False, viewport={"width": 1280, "height": 900}
@@ -768,8 +781,8 @@ def _open_for_login(site_key: str, pause_inspector: bool = False) -> None:
         else:
             input(f"Log in to {site.label} in the browser window, then press Enter here to save and close... ")
         ctx.close()
- 
- 
+
+
 def _main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
     ap = argparse.ArgumentParser(description="Web AI helpers")
@@ -803,8 +816,7 @@ def _main() -> None:
         print(f"[{provider}]\n{answer}")
     else:
         ap.print_help()
- 
- 
+
+
 if __name__ == "__main__":
     _main()
- 
