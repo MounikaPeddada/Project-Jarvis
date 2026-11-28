@@ -754,6 +754,9 @@ else:
         def nth(self, i):
             return Loc(self.page, self.sel, i)
 
+        def locator(self, sub):                            # chained locator, e.g. get_by_role(...).locator("visible=true")
+            return Loc(self.page, f"{self.sel} >> {sub}")
+
         def _parts(self):
             return [p.strip() for p in self.sel.split(", ")]
 
@@ -780,11 +783,15 @@ else:
 
         def fill(self, text):
             self.page.typed = text
-            self.page.typed_into = self.sel
+            self.page.typed_into = self.sel.replace(":visible", "")   # _find_box asks for "<selector>:visible"
             self.page.events.append(("fill", self.sel))
 
         def count(self):
             p = self.page
+            if "role=" in self.sel:                        # the role=textbox fallback: nothing matches in the fake
+                return 0
+            if self.sel.endswith(":visible"):              # "<selector>:visible" matches only visible inputs
+                return 1 if self.sel[:-len(":visible")] in p.visible_inputs else 0
             return 1 if (p.sent and self.sel == p.growing) else (p.preexisting.get(self.sel, 0))
 
         def inner_text(self):
@@ -827,8 +834,12 @@ else:
         def locator(self, sel):
             return Loc(self, sel)
 
+        def get_by_role(self, role):
+            return Loc(self, f"role={role}")
+
         def wait_for_timeout(self, ms):
             self.events.append(("pause", ms))
+            time.sleep(min(ms, 20) / 1000)                 # a real (tiny) pause, so polling loops don't spin hot
 
         def screenshot(self, path):
             Path(path).write_bytes(b"\x89PNG fake")
@@ -884,6 +895,7 @@ else:
         check("a screenshot of the broken page is saved", len(pngs) == 1)
         check("...with the page HTML and the reason", pngs[0].with_suffix(".html").exists() and "selector" in pngs[0].with_suffix(".txt").read_text())
         check("...and the error says where to look", "[page saved to" in str(e))
+    w.BOX_TIMEOUT_MS = 100                                   # the real wait is 30 s: keep the "logged out" test quick
     p = Page(site, visible_inputs=set())
     try:
         run(p)

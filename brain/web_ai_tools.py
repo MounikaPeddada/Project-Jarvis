@@ -444,20 +444,27 @@ def _save_debug(page: Page, site: Site, reason: str) -> Optional[Path]:
 
 # ------------------------------------------------------------- the engine
 def _find_box(page: Page, site: Site):
-    """The first visible prompt box among the site's candidate selectors."""
-    union = page.locator(", ".join(site.input_sels)).first
-    try:
-        union.wait_for(state="visible", timeout=BOX_TIMEOUT_MS)
-    except PlaywrightTimeout as e:
-        raise NotLoggedInError(
-            f"{site.label}: chat box not found. Log in again with: "
-            f"python brain/web_ai_tools.py --login {site.key}"
-        ) from e
-    for sel in site.input_sels:
-        loc = page.locator(sel).first
-        if loc.is_visible():
-            return loc
-    return union
+    """First VISIBLE prompt box; logs which selector matched."""
+    deadline = time.monotonic() + BOX_TIMEOUT_MS / 1000
+    while time.monotonic() < deadline:
+        try:
+            for sel in site.input_sels:
+                loc = page.locator(f"{sel}:visible").first   # :visible skips hidden look-alikes
+                if loc.count():
+                    log.info("%s: chat box found with selector %s", site.key, sel)
+                    return loc
+            # shortcut: role fallback is last because it could match an unrelated textbox (e.g. search)
+            loc = page.get_by_role("textbox").locator("visible=true").first
+            if loc.count():
+                log.warning("%s: chat box found only via role=textbox; check the selectors", site.key)
+                return loc
+        except PlaywrightError:                  # page navigating/re-rendering: retry
+            pass
+        page.wait_for_timeout(500)
+    raise NotLoggedInError(
+        f"{site.label}: chat box not found. Log in again with: "
+        f"python brain/web_ai_tools.py --login {site.key}"
+    )
 
 
 def _counts(page: Page, sels: Sequence[str]) -> Dict[str, int]:
