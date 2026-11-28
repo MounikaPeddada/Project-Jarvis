@@ -14,6 +14,7 @@ import logging
 import os
 import re
 import sqlite3
+import stat
 import threading
 import time
 from dataclasses import dataclass, field
@@ -22,7 +23,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
 import jarvis_config as config
-from tools.fs import safety
+from tools.fs import action_log, focus, safety
 from tools.fs.confirm import confirm_manager
 from tools.fs.opener import check_openable, display_name, open_path
 
@@ -290,12 +291,56 @@ class FileIndex:
                 return True
         return False
 
-    def _scan_root(self, conn, root: Path, scan_id: int, skip_prefixes: List[str]) -> int:
-        sql = ("INSERT INTO file_index (path, name, name_norm, ext, size, mtime, is_dir, scan_id) "
+    _UPSERT = ("INSERT INTO file_index (path, name, name_norm, ext, size, mtime, is_dir, scan_id) "
                "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
                "ON CONFLICT(path) DO UPDATE SET name=excluded.name, name_norm=excluded.name_norm, "
                "ext=excluded.ext, size=excluded.size, mtime=excluded.mtime, "
                "is_dir=excluded.is_dir, scan_id=excluded.scan_id")
+
+    # ----- live updates: Jarvis's own file changes reach the index immediately
+    @staticmethod
+    def _like_escape(text: str) -> str:
+        return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+    def _delete_tree(self, conn, path: str) -> None:
+        prefix = path.rstrip("\\/") + os.sep
+        conn.execute("DELETE FROM file_index WHERE path = ? OR path LIKE ? ESCAPE '\\'",
+                     (path, self._like_escape(prefix) + "%"))
+
+    def _upsert_path(self, conn, p: Path) -> None:
+        try:
+            st = os.lstat(p)
+        except OSError:
+            return
+        if safety.is_sensitive_name(p.name) or safety.classify(p) == safety.Zone.BLOCKED:
+            return
+        is_dir = stat.S_ISDIR(st.st_mode)
+        stem, ext = (p.name, "") if is_dir else os.path.splitext(p.name)
+        scan_id = int(self._get_meta(conn, "scan_id") or 1)
+        conn.execute(self._UPSERT, (str(p), p.name, normalize(stem), ext.lower(),
+                                    0 if is_dir else st.st_size, st.st_mtime, int(is_dir), scan_id))
+        if is_dir:                                    # e.g. a freshly extracted folder
+            self._scan_root(conn, p, scan_id, [])
+
+    def apply_change(self, op: str, src: Optional[str], dst: Optional[str]) -> None:
+        """Keep the index in step with a change Jarvis just made (no rescan needed)."""
+        if not (src or dst):
+            return
+        conn = self._connect()
+        try:
+            if src and op in ("delete", "move", "rename"):
+                self._delete_tree(conn, src)
+            if dst and op in ("create", "mkdir", "write", "append", "move", "rename"):
+                self._upsert_path(conn, Path(dst))
+            conn.commit()
+            self._version += 1
+        except sqlite3.Error:
+            logger.exception("Couldn't update the file index")
+        finally:
+            conn.close()
+
+    def _scan_root(self, conn, root: Path, scan_id: int, skip_prefixes: List[str]) -> int:
+        sql = self._UPSERT
         stack = [(str(root), 0)]
         batch: List[tuple] = []
         count = 0
@@ -485,6 +530,7 @@ def _offer(matches: List[Match], i: int) -> str:
     m = matches[i]
     position = f" ({i + 1} of {len(matches)})" if len(matches) > 1 else ""
     question = f"Is this the one, ma'am? {m.describe()}. Shall I open it?{position}"
+    focus.note(Path(m.path))
     return confirm_manager.add(
         description=f"open {m.display}",
         execute=lambda path=m.path: open_path(path),
@@ -495,6 +541,8 @@ def _offer(matches: List[Match], i: int) -> str:
 
 def find_file(query: str, kind: str = "any") -> str:
     """Find the best match for an approximate name and ask whether to open it."""
+    if focus.is_pronoun_only(query):
+        return "❌ Which one do you mean, ma'am? Give me a name to look for."
     idx = get_index()
     try:
         matches = idx.search(query, kind=kind, limit=_cfg("FIND_MAX_RESULTS", 5))
@@ -514,6 +562,8 @@ def find_file(query: str, kind: str = "any") -> str:
 
 def search_files(query: str, kind: str = "any") -> str:
     """List the closest matches (no confirmation). Use open_match to open one by number."""
+    if focus.is_pronoun_only(query):
+        return "❌ Which one do you mean, ma'am? Give me a name to look for."
     idx = get_index()
     try:
         matches = idx.search(query, kind=kind, limit=6)
@@ -550,3 +600,13 @@ def index_status() -> str:
 
 def rebuild_index() -> str:
     return get_index().start_background(force=True)
+
+
+def _on_file_action(op: str, src: Optional[str], dst: Optional[str]) -> None:
+    try:
+        get_index().apply_change(op, src, dst)
+    except Exception:
+        logger.exception("Index update failed")
+
+
+action_log.add_listener(_on_file_action)

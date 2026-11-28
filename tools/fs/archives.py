@@ -25,7 +25,7 @@ from pathlib import Path, PurePosixPath
 from typing import List, Optional, Tuple
 
 import jarvis_config as config
-from tools.fs import action_log, finder, safety
+from tools.fs import action_log, finder, focus, safety
 from tools.fs.basic_ops import _guarded, _human_size, _resolve
 from tools.fs.confirm import confirm_manager
 from tools.fs.opener import NEVER_OPEN, display_name
@@ -64,24 +64,57 @@ def _names(items: List[str], n: int = 4) -> str:
 def _locate(text: str, ext: Optional[str] = None) -> Tuple[Optional[Path], bool, str]:
     """
     Turn what the user said into a real path.
-    Returns (path, found_by_fuzzy_search, error_message).
-    An exact path (or alias like downloads/x.zip) wins; otherwise the name index is searched.
+    Returns (path, guessed, error_message). `guessed` means "I picked this myself, so ask first".
+      * an exact path (or an alias like downloads/x.zip) wins
+      * when looking for an archive, "sandbox" can mean sandbox.zip (next to it, or inside it)
+      * otherwise the name index is searched
     """
+    if focus.is_pronoun_only(text):
+        return None, False, ("❌ Which one do you mean, ma'am? Give me a name, or say 'it' right after "
+                             "we've worked on something.")
     try:
         p = safety.resolve_path(text)
     except PathError as e:
         return None, False, f"❌ {e}"
+
+    if ext:
+        if p.is_file() and p.suffix.lower() == ext:
+            if safety.classify(p) == Zone.BLOCKED:
+                return None, False, "❌ That location is protected, so I won't touch it."
+            focus.note(p)
+            return p, False, ""
+        for cand in (p.with_name(p.name + ext), p / (p.name + ext)):
+            if cand.is_file() and safety.classify(cand) != Zone.BLOCKED:
+                focus.note(cand)
+                return cand, True, ""
+        if p.exists():
+            what = "a folder" if p.is_dir() else f"not a {ext} file"
+            query = f"{p.name} {ext.strip('.')}"
+        elif _looks_like_path(text):
+            return None, False, f"❌ I can't find {display_name(p)}."
+        else:
+            what, query = "", (text if ext.strip(".") in text.lower() else f"{text} {ext.strip('.')}")
+        try:
+            for m in finder.get_index().search(query, kind="file", limit=10):
+                if Path(m.path).suffix.lower() == ext:
+                    focus.note(Path(m.path))
+                    return Path(m.path), True, ""
+        except RuntimeError as e:
+            return None, False, f"❌ {e}"
+        if what:
+            return None, False, f"❌ {display_name(p.name)} is {what}, and I couldn't find a {ext} file named like it."
+        return None, False, f"❌ I couldn't find anything like '{text}'."
+
     if p.exists():
         if safety.classify(p) == Zone.BLOCKED:
             return None, False, "❌ That location is protected, so I won't touch it."
+        focus.note(p)
         return p, False, ""
     if _looks_like_path(text):
         return None, False, f"❌ I can't find {display_name(p)}."
     try:
-        query = text if not ext or ext.strip(".") in text.lower() else f"{text} {ext.strip('.')}"
-        for m in finder.get_index().search(query, kind="file" if ext else "any", limit=10):
-            if ext and Path(m.path).suffix.lower() != ext:
-                continue
+        for m in finder.get_index().search(text, kind="any", limit=10):
+            focus.note(Path(m.path))
             return Path(m.path), True, ""
     except RuntimeError as e:
         return None, False, f"❌ {e}"

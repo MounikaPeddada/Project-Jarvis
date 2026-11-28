@@ -13,12 +13,12 @@
             "state": {
               "type": "markdown",
               "state": {
-                "file": "Facts/2_Likes_hazelnut_flavoured_coffee.md",
+                "file": "Corrections/corrections_log.md",
                 "mode": "source",
                 "source": false
               },
               "icon": "lucide-file",
-              "title": "2_Likes_hazelnut_flavoured_coffee"
+              "title": "corrections_log"
             }
           }
         ]
@@ -190,6 +190,9 @@
   },
   "active": "3677b9d783961d78",
   "lastOpenFiles": [
+    "History/2026-11-25.md",
+    "History/2026-11-18.md",
+    "Facts/2_Likes_hazelnut_flavoured_coffee.md",
     "Facts/1_Users_name_is_Jun.md",
     "Corrections/corrections_log.md"
   ]

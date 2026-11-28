@@ -162,7 +162,7 @@ try:
     finder._INDEX = idx
     out = archives.unzip_file("invoices")
     check("a zip found by NAME always asks first", "shall I extract" in out and not (ROOT / "invoices").exists())
-    done = confirm_manager.handle("yes")
+    done = confirm_manager.handle("yes ma'am")
     check("'yes' extracts it", done.startswith("✅") and (ROOT / "invoices" / "march.txt").exists())
     check("zip of a fuzzy-found folder asks first", "shall I zip" in archives.zip_files("proj data") and confirm_manager.has_pending())
     confirm_manager.handle("no")

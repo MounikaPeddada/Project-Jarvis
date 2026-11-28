@@ -4,14 +4,36 @@ Uses the same SQLite database as the rest of Jarvis (table: file_actions).
 """
 from __future__ import annotations
 
+import logging
 import threading
 import uuid
-from typing import Dict, Iterable, List, Optional
+from typing import Callable, Dict, Iterable, List, Optional
 
 from memory.database import DatabaseManager
 
+logger = logging.getLogger(__name__)
 _lock = threading.Lock()
 _table_ready = False
+
+# Anything that wants to know about file changes (the search index, the "it" tracker) registers here.
+_listeners: List[Callable[[str, Optional[str], Optional[str]], None]] = []
+
+
+def add_listener(fn: Callable[[str, Optional[str], Optional[str]], None]) -> None:
+    if fn not in _listeners:
+        _listeners.append(fn)
+
+
+def notify(op: str, src: Optional[str] = None, dst: Optional[str] = None) -> None:
+    """
+    Tell listeners a change happened. ops: create, mkdir, write, append, move, rename, delete.
+    ("delete", path) means path is gone. ("move", old, new) means it now lives at new.
+    """
+    for fn in list(_listeners):
+        try:
+            fn(op, src, dst)
+        except Exception:
+            logger.exception("file-change listener failed")
 
 
 def _conn():
@@ -51,7 +73,9 @@ def log_action(op: str, src: Optional[str] = None, dst: Optional[str] = None,
             (batch_id, op, src, dst, backup),
         )
         conn.commit()
-        return cur.lastrowid
+        row_id = cur.lastrowid
+    notify(op, src, dst)
+    return row_id
 
 
 def latest_batch() -> List[Dict]:

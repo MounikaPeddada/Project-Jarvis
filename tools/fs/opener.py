@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Optional
 
 import jarvis_config as config
-from tools.fs import safety
+from tools.fs import focus, safety
 from tools.fs.safety import PathError, Zone
 
 logger = logging.getLogger(__name__)
@@ -121,6 +121,7 @@ def open_path(path_text: str) -> str:
         p = safety.resolve_path(path_text)
     except PathError as e:
         return f"❌ {e}"
+    focus.note(p)
     reason = check_openable(p)
     if reason:
         return f"❌ {reason}"

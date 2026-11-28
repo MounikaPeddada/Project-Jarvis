@@ -25,10 +25,13 @@ class DatabaseManager:
     
     def __init__(self):
         """Initialize database manager."""
+        if getattr(self, "_initialized", False):
+            return
         self.db_path = DB_PATH
         if not hasattr(self, "_connection"):
             self._connection = None
         self._ensure_db_exists()
+        self._initialized = True
     
     def _ensure_db_exists(self):
         """Ensure database directory exists."""

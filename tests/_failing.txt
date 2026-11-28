@@ -1,0 +1,86 @@
+﻿
+  tests\test_web.py:147:        web_search.fetch_page("http://example.com/x", Sess({"http://example.com/x": resp}), fake_resolver)
+  tests\test_web.py:148:        check(f"refuses {what}", False)
+  tests\test_web.py:149:    except WebSearchError:
+  tests\test_web.py:150:        check(f"refuses {what}", True)
+  tests\test_web.py:151:big = Resp(body=b"<p>" + b"a" * 3_000_000 + b"</p>")
+  tests\test_web.py:152:_, html = web_search.fetch_page("http://example.com/x", Sess({"http://example.com/x": big}), fake_resolver)
+> tests\test_web.py:153:check("huge pages are cut off at 1 MB, not downloaded whole", len(html) <= 1_000_000)
+  tests\test_web.py:154:
+  tests\test_web.py:155:print("\nReading a page")
+  tests\test_web.py:156:if HAVE_BS4:
+  tests\test_web.py:157:    PAGE = """<html><head><title>T</title><script>alert('x')</script><style>.a{}</style></head><body>
+  tests\test_web.py:203:check("'news' questions use the news search, last week only", FakeDDGS.calls[-1][0] == "news" and 
+FakeDDGS.calls[-1][2]["timelimit"] == "w")
+  tests\test_web.py:204:web_search.search("weather today in hyderabad", ddgs_factory=FakeDDGS)
+  tests\test_web.py:205:check("time-sensitive questions favour recent pages", FakeDDGS.calls[-1][0] == "text" and 
+FakeDDGS.calls[-1][2]["timelimit"] == "m")
+  tests\test_web.py:206:FakeDDGS.boom = True
+  tests\test_web.py:207:try:
+  tests\test_web.py:208:    web_search.search("anything", ddgs_factory=FakeDDGS)
+> tests\test_web.py:209:    check("a rate-limited search gives a clear error", False)
+  tests\test_web.py:210:except WebSearchError as e:
+> tests\test_web.py:211:    check("a rate-limited search gives a clear error", "didn't answer" in str(e))
+  tests\test_web.py:212:FakeDDGS.boom = False
+  tests\test_web.py:213:saved_mods = {k: sys.modules.get(k) for k in ("ddgs", "duckduckgo_search")}
+  tests\test_web.py:214:sys.modules["ddgs"] = None
+  tests\test_web.py:215:sys.modules["duckduckgo_search"] = None
+  tests\test_web.py:287:out = web_search.format_answer(wa)
+  tests\test_web.py:288:check("formats the answer with numbered source links", out.startswith("Paris is") and "[1] a.com" in out and 
+"https://b.com/2" in out)
+  tests\test_web.py:289:for reply in ["INSUFFICIENT", "insufficient: the sources don't say"]:
+  tests\test_web.py:290:    check(f"'{reply[:14]}...' marks the answer insufficient",
+  tests\test_web.py:291:          web_search.answer_from_web("q", llm=fake_llm_factory(reply), search_fn=search_ok, 
+fetch_fn=fetch_down).insufficient)
+  tests\test_web.py:292:nothing = web_search.answer_from_web("q", llm=fake_llm_factory("x"), search_fn=lambda q: [], 
+fetch_fn=fetch_down)
+> tests\test_web.py:293:check("no results -> insufficient", nothing.insufficient and "nothing" in nothing.error)
+  tests\test_web.py:294:
+  tests\test_web.py:295:
+  tests\test_web.py:296:def search_boom(q):
+  tests\test_web.py:297:    raise WebSearchError("the search service didn't answer (RuntimeError)")
+  tests\test_web.py:395:config.WEB_AUTO_ESCALATE = True
+  tests\test_web.py:396:fake_calls.clear()
+  tests\test_web.py:397:out = web_actions.search_web("hard question", answerer=lambda q, llm=None: weak)
+  tests\test_web.py:398:check("with WEB_AUTO_ESCALATE it asks straight away", "chain says hi" in out and not 
+confirm_manager.has_pending())
+  tests\test_web.py:399:del config.WEB_AUTO_ESCALATE
+  tests\test_web.py:400:out = web_actions.search_web("x", answerer=lambda q, llm=None: WebAnswer(error="Web search isn't installed. 
+Run: python -m pip install ddgs beautifulsoup4"))
+> tests\test_web.py:401:check("a missing library is explained, not escalated", out.startswith("❌") and "pip install" in out and not 
+confirm_manager.has_pending())
+  tests\test_web.py:402:
+  tests\test_web.py:403:print("\nAsking the web AIs")
+  tests\test_web.py:404:fake_calls.clear()
+  tests\test_web.py:405:out = web_actions.ask_ai("explain recursion", "deepseek")
+  tests\test_web.py:557:web_actions.followup = lambda q, **k: rec.append(("follow", q)) or "f"
+  tests\test_web.py:558:web_actions.ask_about_file = lambda t, verb, prov: rec.append(("file", t, verb, prov)) or "x"
+  tests\test_web.py:559:web_actions.debug_screen = lambda prov=None, **k: rec.append(("screen", prov)) or "d"
+  tests\test_web.py:560:cases = [
+  tests\test_web.py:561:    ("search the web for python 3.13 features", ("search", "python 3.13 features")),
+  tests\test_web.py:562:    ("google capital of france", ("search", "capital of france")),
+> tests\test_web.py:563:    ("look up black holes", ("search", "black holes")),
+> tests\test_web.py:564:    ("Jarvis, can you search for rust vs go?", ("search", "rust vs go")),
+  tests\test_web.py:565:    ("latest news on isro", ("search", "latest news isro")),
+> tests\test_web.py:566:    ("what's the latest news about chandrayaan", ("search", "latest news chandrayaan")),
+  tests\test_web.py:567:    ("news about ipl", ("search", "news ipl")),
+  tests\test_web.py:568:    ("ask deepseek to explain recursion", ("ask", "explain recursion", "deepseek")),
+> tests\test_web.py:569:    ("ask chatgpt about black holes", ("ask", "about black holes", "chatgpt")),
+  tests\test_web.py:570:    ("use claude: review my plan", ("ask", "review my plan", "claude")),
+  tests\test_web.py:571:    ("think hard about my dsa plan", ("ask", "my dsa plan", None)),
+  tests\test_web.py:572:    ("ask deepseek to summarize recursion", ("ask", "summarize recursion", "deepseek")),
+> tests\test_web.py:573:    ("follow up: why is that?", ("follow", "why is that")),
+  tests\test_web.py:574:    ("ask it to explain more", ("follow", "explain more")),
+  tests\test_web.py:575:    ("tell it to be shorter", ("follow", "be shorter")),
+  tests\test_web.py:576:    ("summarize it with chatgpt", ("file", "it", "summarize", "chatgpt")),
+  tests\test_web.py:577:    ("ask deepseek to summarize report.pdf", ("file", "report.pdf", "summarize", "deepseek")),
+  tests\test_web.py:578:    ("review downloads/app.py using gemini", ("file", "downloads/app.py", "review", "gemini")),
+  tests\test_web.py:579:    ("debug my screen", ("screen", None)),
+  tests\test_web.py:580:    ("debug my screen with gemini", ("screen", "gemini")),
+> tests\test_web.py:581:    ("take ss rn and analyze the bug", ("screen", None)),
+  tests\test_web.py:582:    ("what's wrong with my screen", ("screen", None)),
+  tests\test_web.py:583:    ("analyze the screenshot using chatgpt", ("screen", "chatgpt")),
+  tests\test_web.py:584:]
+  tests\test_web.py:585:for text, expected in cases:
+
+

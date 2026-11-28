@@ -31,15 +31,20 @@ def check_server() -> None:
         raise BrainOfflineError(f"Model '{MODEL}' not installed. Run: ollama pull {MODEL}")
 
 
-def call_llm(prompt: str, system: str | None = None,
+def call_llm(prompt: str, system: str | None = None, history: list | None = None,
              temperature: float = 0.2, max_tokens: int = 300) -> str:
-    """Send one prompt to the local Ollama model and return the reply text."""
+    """
+    Send one prompt to the local Ollama model and return the reply text.
+    history: earlier turns as [{"role": "user"|"assistant", "content": "..."}], oldest first.
+    """
     if not isinstance(prompt, str) or not prompt.strip():
         raise ValueError("Prompt must be a non-empty string")
 
     messages = []
     if system:
         messages.append({"role": "system", "content": system})
+    if history:
+        messages.extend(history)
     messages.append({"role": "user", "content": prompt})
 
     payload = {
@@ -87,14 +92,3 @@ def warm_up() -> None:
         logger.info(f"✅ Model warmed up in {time.time() - start:.2f}s and ready!")
     except Exception as e:
         logger.warning(f"⚠️ Warm-up failed: {e}")
-
-
-# Backward compatibility: agent.py still imports call_gemini
-call_gemini = call_llm
-
-
-if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO)
-    check_server()
-    print("Testing model...")
-    print(call_llm("What is 2+2? Answer in one word."))

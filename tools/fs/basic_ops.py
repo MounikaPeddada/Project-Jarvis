@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Callable, Optional, Tuple
 
 import jarvis_config as config
-from tools.fs import action_log, safety, trash
+from tools.fs import action_log, focus, safety, trash
 from tools.fs.confirm import confirm_manager
 from tools.fs.safety import Decision, PathError, Zone
 
@@ -25,9 +25,11 @@ logger = logging.getLogger(__name__)
 # ------------------------------------------------------------------- helpers
 def _resolve(raw: str) -> Tuple[Optional[Path], Optional[str]]:
     try:
-        return safety.resolve_path(raw), None
+        p = safety.resolve_path(raw)
     except PathError as e:
         return None, f"❌ {e}"
+    focus.note(p)                       # remembered so "it" can refer to this later
+    return p, None
 
 
 def _human_size(n: float) -> str:
@@ -385,6 +387,7 @@ def _undo_row(row: dict) -> Tuple[bool, str]:
             if not dst.exists():
                 return True, f"{dst.name} was already gone"
             trash.move_to_trash(dst)
+            action_log.notify("delete", str(dst))
             return True, f"removed {dst.name}"
         if op == "mkdir":
             if not dst.exists():
@@ -392,11 +395,13 @@ def _undo_row(row: dict) -> Tuple[bool, str]:
             if any(dst.iterdir()):
                 return False, f"folder {dst.name} isn't empty, so I left it"
             dst.rmdir()
+            action_log.notify("delete", str(dst))
             return True, f"removed folder {dst.name}"
         if op in ("write", "append"):
             if backup is None or not backup.exists():
                 return False, f"the saved old version of {dst.name} is gone"
             shutil.copy2(backup, dst)
+            action_log.notify("write", None, str(dst))
             return True, f"restored the previous version of {dst.name}"
         if op in ("move", "rename"):
             if not dst.exists():
@@ -405,6 +410,7 @@ def _undo_row(row: dict) -> Tuple[bool, str]:
                 return False, f"something already exists at {src}"
             src.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(dst), str(src))
+            action_log.notify("move", str(dst), str(src))
             return True, f"moved {src.name} back to {src.parent}"
         if op == "delete":
             if backup is None or not backup.exists():
@@ -413,6 +419,7 @@ def _undo_row(row: dict) -> Tuple[bool, str]:
                 return False, f"something already exists at {src}"
             src.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(backup), str(src))
+            action_log.notify("create", None, str(src))
             return True, f"restored {src.name}"
     except OSError as e:
         return False, f"file error: {e}"
