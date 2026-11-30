@@ -7,12 +7,12 @@ Extraction happens on the ORIGINAL text, so file paths and queries keep their ca
 """
 import re
  
-from brain import web_actions
+from brain import web_actions, web_browser, web_open
  
 PROVIDERS = ("deepseek", "chatgpt", "gemini", "claude")
 PROV = "|".join(PROVIDERS)
 EXT = r"(?:txt|pdf|py|docx|png|jpg|md|json|csv|cs|java|cpp)"
-PRE = r"(?:(?:hey|hi|ok|okay|jarvis|please|can you|could you|would you)\b[,\s]*)*"
+PRE = r"(?:(?:hey|hi|ok|okay|jarvis|please|pls|plz|can\s+(?:you|u)|could\s+(?:you|u)|would\s+(?:you|u))\b[,\s]*)*"
  
 FILE_RE = re.compile(
     rf"^{PRE}(?:ask\s+(?P<p1>{PROV})\s+to\s+)?(?P<verb>summari[sz]e|review|explain)\s+"
@@ -26,7 +26,9 @@ SCREEN_RE = re.compile(
     r"\bscreenshot\b|"
     r"\b(?:take|grab)\b.{0,20}\bss\b|"
     r"\b(?:debug|analy[sz]e|what(?:'s| is) wrong with)\b"
-    r".{0,40}\b(?:my screen|this screen|the screen|this window|current window)\b",
+    r".{0,40}\b(?:my screen|this screen|the screen|this window|current window)\b|"
+    r"\b(?:bugs?|errors?|issues?|problems?|glitch(?:es)?)\b.{0,30}\b(?:on|in)\s+(?:my|the|this)\s+(?:screen|window)\b|"
+    r"\b(?:look\s+at|check|see|read|what(?:'s| is)\s+on)\s+(?:my|the|this)\s+screen\b",
     re.I,
 )
 
@@ -36,6 +38,28 @@ ASK_RE = re.compile(rf"^{PRE}(?:ask|use)\s+(?P<prov>{PROV})\b(?:\s+to\b|\s*:)?\s
 THINK_RE = re.compile(rf"^{PRE}think hard about\s+(?P<q>.+)$", re.I)
 SEARCH_RE = re.compile(
     rf"^{PRE}(?P<cmd>search the web for|search for|look up|google)\s+(?P<q>.+)$", re.I)
+TAIL = r"(?:[,\s]+(?:jarvis|please|ma'am))*\s*[.!?]?\s*$"          # "... jarvis", "... please"
+# "go to gemini and say hi to it" / "talk to claude and ask it what a mutex is" / "tell deepseek hello": talk to a web AI
+GO_ASK_RE = re.compile(
+    rf"^{PRE}(?:(?:so\s+)?i\s+(?:said|want\s+you\s+to)\s+)?(?:go\s+to|open|talk\s+to|speak\s+to|message|text)\s+(?P<prov>{PROV})\b"
+    rf"[,\s]*(?:and\s+|then\s+)?(?:say|ask|tell|send)(?:\s+it)?\s+(?P<q>.+?)(?:\s+to\s+it)?{TAIL}", re.I)
+TELL_RE = re.compile(rf"^{PRE}(?:tell|message|text)\s+(?P<prov>{PROV})\s+(?:to\s+)?(?P<q>.+?){TAIL}", re.I)
+# "go to youtube and play wine pon you" / "open youtube and search for lofi"
+YT_GO_RE = re.compile(
+    rf"^{PRE}(?:(?:so\s+)?i\s+(?:said|want\s+you\s+to)\s+)?(?:go\s+to|open|launch)\s+youtube[,\s]*(?:and\s+|then\s+)?"
+    rf"(?P<verb>play|put\s+on|search(?:\s+for)?)\s+(?P<q>.+?){TAIL}", re.I)
+PLAY_RE = re.compile(rf"^{PRE}(?:play|put\s+on)\s+(?P<q>.+?)(?:\s+(?:on|in|from)\s+youtube)?{TAIL}", re.I)
+YT_SEARCH_RE = re.compile(
+    rf"^{PRE}search\s+(?:youtube\s+for\s+(?P<a>.+?)|(?:for\s+)?(?P<b>.+?)\s+on\s+youtube){TAIL}", re.I)
+OPEN_RE = re.compile(rf"^{PRE}(?:open|go\s+to|launch)\s+(?:up\s+)?(?:the\s+)?(?P<site>\S+?){TAIL}", re.I)
+# "open leetcode on firefox": a browser name after "on/in/with" (mishearings like "forefox" are fixed later)
+OPEN_ON_RE = re.compile(
+    rf"^{PRE}(?:open|go\s+to|launch|visit)\s+(?:up\s+)?(?:the\s+)?(?P<name>.+?)(?:\s+(?:website|web\s?site|site))?"
+    rf"\s+(?:on|in|with|using)\s+(?P<browser>[a-z][a-z ]{{1,14}}?)(?:\s+browser)?{TAIL}", re.I)
+# "open studiestimer website": the word "website" makes the intent clear even for a name Jarvis doesn't know
+OPEN_SITE_RE = re.compile(
+    rf"^{PRE}(?:open|go\s+to|launch|visit)\s+(?:up\s+)?(?:the\s+)?(?P<name>.+?)\s+(?:website|web\s?site|site){TAIL}", re.I)
+PRONOUN_PLAY = {"it", "that", "this", "it again", "that again", "the same", "the song", "the video"}
 NEWS_RE = re.compile(r"\b(?:latest news|news about)\b", re.I)
 LOCAL_WORDS = re.compile(r"\b(?:files?|folders?|downloads|documents)\b", re.I)
  
@@ -51,6 +75,32 @@ def route_web(text: str) -> str | None:
     if not raw:
         return None
     t = raw.lower()
+
+    # 0. websites and YouTube. Must come before the YouTube skip below and before the file finder's "open ...".
+    #    "open notes.txt" / "open chrome" are not websites, so they return None here and carry on.
+    try:
+        if m := YT_GO_RE.match(raw):
+            return web_actions.play_youtube(m["q"].strip(), play=not m["verb"].lower().startswith("search"))
+        if m := PLAY_RE.match(raw):
+            q = m["q"].strip()
+            return web_actions.play_last() if q.lower() in PRONOUN_PLAY else web_actions.play_youtube(q)
+        if m := YT_SEARCH_RE.match(raw):
+            return web_actions.play_youtube((m["a"] or m["b"]).strip(), play=False)
+        spoken = re.sub(r"\s+dot\s+", ".", raw, flags=re.I)             # voice: "github dot com"
+        if m := OPEN_ON_RE.match(spoken):
+            browser, name = web_browser.match_browser(m["browser"]), m["name"].strip()
+            is_file = ("/" in name or "\\" in name or bool(re.match(r"^[A-Za-z]:", name))
+                       or (bool(re.search(r"\.[a-z0-9]{1,5}$", name, re.I)) and not web_open.looks_like_site(name)))
+            if browser and not is_file:               # "open notes.txt on firefox" stays a file request
+                return web_browser.open_site_in(browser, name)
+        if m := OPEN_SITE_RE.match(spoken):
+            return web_open.open_target(m["name"], allow_search=True)      # unknown name -> searched for, and says so
+        if (m := OPEN_RE.match(spoken)) and (web_open.looks_like_site(m["site"])
+                                              or m["site"].lower() in web_open.ALIASES):
+            return web_open.open_target(m["site"])
+    except Exception as e:
+        return f"❌ Web action failed: {e}"
+
     if "youtube" in t:
         return None
  
@@ -71,6 +121,11 @@ def route_web(text: str) -> str | None:
             if q:
                 return web_actions.followup(q)
  
+        # 3b. "go to gemini and say hi" / "tell claude hello"
+        for rx in (GO_ASK_RE, TELL_RE):
+            if (m := rx.match(raw)) and m["q"].strip():
+                return web_actions.ask_ai(m["q"].strip(), m["prov"].lower())
+
         # 4. ask a specific AI
         if m := ASK_RE.match(raw):
             q = m["q"].strip()
@@ -102,4 +157,3 @@ def route_web(text: str) -> str | None:
         return f"❌ Web action failed: {e}"
  
     return None
- 

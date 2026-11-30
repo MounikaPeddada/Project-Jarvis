@@ -440,11 +440,12 @@ class FileIndex:
         from rapidfuzz import fuzz, process
         if not bucket.norms:
             return []
+        # ✅ Changed back to WRatio for typos
         hits = process.extract(text, bucket.norms, scorer=fuzz.WRatio, limit=limit, score_cutoff=cutoff)
         return [(bucket.ids[idx], score) for _choice, score, idx in hits]
 
-    def search(self, query: str, kind: str = "any", limit: int = 5) -> List[Match]:
-        """Best matches first. kind: 'any' | 'file' | 'folder'."""
+    def search(self, query: str, kind: str = "any", limit: int = 5, location: str | None = None) -> List[Match]:
+        """Best matches first. kind: 'any' | 'file' | 'folder'. location: filter by folder name."""
         if importlib.util.find_spec("rapidfuzz") is None:
             raise RuntimeError("rapidfuzz is not installed. Run: python -m pip install rapidfuzz")
         text, exts, kind_hint = parse_query(query)
@@ -455,7 +456,7 @@ class FileIndex:
         if not text:
             return []
         self._ensure_cache()
-        cutoff = _cfg("FIND_MIN_SCORE", 70)
+        cutoff = _cfg("FIND_MIN_SCORE", 85)
         scored: Dict[int, float] = {}
         if kind in ("any", "file"):
             scored.update(self._extract(self._files, text, cutoff, 300))
@@ -478,19 +479,36 @@ class FileIndex:
 
         now = time.time()
         home_prefixes = [self._prefix(p) for p in self.priority_roots]
+        user_home = self._prefix(config.HOME) # e.g. C:\Users\Intel
+        
+        # ✅ Resolve location if provided
+        loc_path = None
+        if location:
+            loc_path = str(config.FOLDER_ALIASES.get(location.lower(), location)).lower()
+
         out: List[Match] = []
         for id_, path, name, ext, size, mtime, is_dir in rows:
             if not os.path.exists(path) or safety.classify(Path(path)) == safety.Zone.BLOCKED:
                 continue
+                
+            # ✅ Filter by location if requested
+            if loc_path and loc_path not in path.lower():
+                continue
+                
             age_days = max(0.0, (now - (mtime or 0)) / 86400)
-            bonus = 8.0 * 0.5 ** (age_days / 60.0)                 # newer files win ties
+            bonus = 8.0 * 0.5 ** (age_days / 60.0)
             if exts and ext in exts:
-                bonus += 10.0                                       # "resume pdf" prefers the PDF
+                bonus += 10.0
             if is_dir and kind == "any":
-                bonus -= 3.0                                        # files before folders
+                bonus -= 3.0
+            
             low = path.lower()
-            if any(low.startswith(pre + os.sep) for pre in home_prefixes):
-                bonus += 2.0                                        # your own folders first
+            # ✅ Huge boost for your actual user folders (C:\Users\Intel)
+            if low.startswith(user_home):
+                bonus += 15.0
+            elif any(low.startswith(pre + os.sep) for pre in home_prefixes):
+                bonus += 5.0
+                
             out.append(Match(id_, path, name, size or 0, mtime or 0.0, bool(is_dir),
                              scored[id_], scored[id_] + bonus))
         out.sort(key=lambda m: (-m.rank, m.name.lower()))
@@ -539,13 +557,12 @@ def _offer(matches: List[Match], i: int) -> str:
     )
 
 
-def find_file(query: str, kind: str = "any") -> str:
-    """Find the best match for an approximate name and ask whether to open it."""
+def find_file(query: str, kind: str = "any", location: str = None) -> str:
     if focus.is_pronoun_only(query):
         return "❌ Which one do you mean, ma'am? Give me a name to look for."
     idx = get_index()
     try:
-        matches = idx.search(query, kind=kind, limit=_cfg("FIND_MAX_RESULTS", 5))
+        matches = idx.search(query, kind=kind, limit=_cfg("FIND_MAX_RESULTS", 5), location=location)
     except RuntimeError as e:
         return f"❌ {e}"
     note = _index_note(idx)
@@ -553,20 +570,19 @@ def find_file(query: str, kind: str = "any") -> str:
         return f"I couldn't find anything close to '{query}', ma'am.{note}"
     _LAST_MATCHES[:] = matches
     openable = [m for m in matches if check_openable(Path(m.path)) is None]
-    if not openable:                                  # never offer something we would refuse to open
+    if not openable:
         reason = check_openable(Path(matches[0].path))
         return f"The closest match is {matches[0].describe()}, but I can't open it: {reason}{note}"
     reply = _offer(openable, 0)
     return reply + note if note and "Is this the one" in reply else reply
 
 
-def search_files(query: str, kind: str = "any") -> str:
-    """List the closest matches (no confirmation). Use open_match to open one by number."""
+def search_files(query: str, kind: str = "any", location: str = None) -> str:
     if focus.is_pronoun_only(query):
         return "❌ Which one do you mean, ma'am? Give me a name to look for."
     idx = get_index()
     try:
-        matches = idx.search(query, kind=kind, limit=6)
+        matches = idx.search(query, kind=kind, limit=6, location=location)
     except RuntimeError as e:
         return f"❌ {e}"
     note = _index_note(idx)

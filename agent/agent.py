@@ -1,26 +1,42 @@
 import os
+os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
 import sys
 import json
-import re
 import asyncio
 import logging
+import re
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, List, Tuple
+from typing import Dict, Any, List, Tuple
+
+# ✅ THIS MUST BE HERE BEFORE ANY LOCAL IMPORTS
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 # Setup logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+logging.getLogger("httpx").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
 from dotenv import load_dotenv
 
-# Add the project root to the path
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tools.tool_registry import TOOLS_LIST, TOOL_FUNCTIONS
 from tools.fs import FILE_TOOL_NAMES, focus
 from tools.fs.confirm import confirm_manager
 from tools.fs.finder import get_index
+# Load optional helpers independently so one missing module doesn't disable the other.
+memory_tools = None
+web_open = None
+
+try:
+    from tools import memory_tools  # learned shortcuts and corrections
+except ImportError as e:
+    logger.warning("Correction-learning memory unavailable: %s", e)
+
+try:
+    from brain import web_open  # opens websites in the normal browser
+except ImportError as e:
+    logger.warning("Website-opening helper unavailable: %s", e)
 from memory.database import log_interaction, init_database
 from memory.obsidian_sync import ObsidianSync
 from brain.brain import call_llm, check_server, warm_up
@@ -28,8 +44,24 @@ from brain.prompts import (CHAT_SHOTS, CHAT_SYSTEM, FILE_EXAMPLES, FILE_RULES, b
                            choose_mode, describe_tools, EXPLICIT_FILE_WORDS)
 from brain.conversation import ChatMemory, resolve_reference, social_reply
 from brain.router import route
+from voice.speak import speak, _load as load_voice
+from voice.speech_text import to_speech
+from voice.listen import listen
 
 load_dotenv()
+
+_PRE = r"(?:(?:hey|hi|ok|okay|jarvis|please|can you|could you|would you)\b[,\s]*)*"
+MODE_RE = re.compile(
+    rf"^{_PRE}(?:(?:switch|go|change)\s+(?:over\s+)?to\s+(?P<a>text|voice)(?:\s+mode)?|(?P<b>text|voice)\s+mode)"
+    r"(?:[,\s]+(?:jarvis|please|ma'am))*\s*[.!?]*\s*$", re.I)
+
+_OPEN_RE = re.compile(rf"^{_PRE}(?:open|go to|visit|browse to)\s+(?P<t>.+)$", re.I)
+# "no, open the leetcode website" while a question is pending: cancel the question and run the new command
+_NO_THEN = re.compile(
+    r"^(?:no|nope|nah)\b[\s,.]+(?P<rest>(?:please\s+)?(?:jarvis[\s,]+)?(?:(?:can|could|would)\s+(?:you|u)\s+)?"
+    r"(?:open|find|locate|play|search|go\s+to|launch|visit|show|list|look\s+up|google|ask|think|take|what|where|who|how|tell|switch)\b.*)$",
+    re.I)
+_SITE_WORD = re.compile(r"\b(?:website|web site|site|webpage|web page|url|link)\b", re.I)
 
 MAX_INPUT_LENGTH = 1000
 API_TIMEOUT = 30.0
@@ -38,6 +70,7 @@ API_TIMEOUT = 30.0
 DIRECT_TOOLS = {
     "get_time", "get_date", "echo", "remember", "recall",
     "add_task", "list_tasks", "complete_task", "get_history",
+    "open_file", "open_match","open_path",  # ✅ ADD THESE
 }
 DIRECT_TOOLS |= FILE_TOOL_NAMES
 
@@ -167,6 +200,13 @@ class JarvisAgent:
         init_database()
         logger.info(get_index().start_background())      # file index builds in the background
         warm_up()
+        try:
+            from voice.listen import _load as load_stt
+            load_stt()
+            load_voice()
+        except Exception as e:
+            logger.warning("Speech model not ready: %s", e)
+        self.voice_on = True
         self.parser = ToolCallParser()
         self.batcher = ToolBatcher()
         base_tools = [t for t in TOOLS_LIST if t["name"] not in FILE_TOOL_NAMES]
@@ -188,16 +228,51 @@ class JarvisAgent:
         is_valid, sanitized = self._sanitize_input(user_input)
         if not is_valid:
             return f"Invalid input: {sanitized}"
+        if m := MODE_RE.match(sanitized):
+            self.voice_on = (m["a"] or m["b"]).lower() == "voice"
+            return ("Voice mode on, ma'am." if self.voice_on
+                    else "Switching to text mode, ma'am. Say or type 'switch to voice' when you want me back.")
+            
         logger.info(f"Processing command: {sanitized[:100]}...")
+
+        # A pending "Is this the one?" question would swallow these two "no" sentences, so handle them first:
+        #   "no, I meant leetcode.com"    -> cancel the question; the correction below teaches the shortcut and opens the site
+        #   "no, open the leetcode site"  -> cancel the question and run the new command instead
+        if confirm_manager.has_pending():
+            if memory_tools and memory_tools.is_correction(sanitized):
+                confirm_manager.clear()
+            elif m := _NO_THEN.match(sanitized):
+                confirm_manager.clear()
+                sanitized = m["rest"]
+
+        # Learned shortcuts and corrections. Only ever fed what the USER typed; skipped while a
+        # confirmation is still pending so a plain "yes"/"no" is never reinterpreted.
+        turn = None
+        if memory_tools and not confirm_manager.has_pending():
+            turn = memory_tools.preprocess(sanitized)
+            if turn.reply is not None:                      # "what have you learned", teaching, forgetting
+                log_interaction(command=sanitized, tool_called="memory", result=turn.reply)
+                return turn.reply
+
         focus.begin_command()
         try:
-            reply = self._handle(sanitized)
+            reply = self._handle(turn.text if turn else sanitized)   # possibly rewritten by a shortcut
         finally:
             focus.end_command()
         self.memory.add(sanitized, reply)
-        return reply
+        return turn.finish(reply) if turn else reply            # adds "Noted, ma'am..." when something was learned
 
     
+    def _open_website(self, text: str):
+        """'open github.com' -> opens it in the normal browser. None if this isn't about a website."""
+        if not web_open or not (m := _OPEN_RE.match(text)):
+            return None
+        target = m["t"].strip().rstrip("?!. ")
+        wants_site = bool(_SITE_WORD.search(target))
+        if web_open.looks_like_site(target) or wants_site:
+            return web_open.open_target(target, allow_search=wants_site)
+        return None                                          # "open notepad", "open report.pdf": not for us
+
     def _handle(self, text: str) -> str:
 
         # 1. Pending confirmation
@@ -225,6 +300,13 @@ class JarvisAgent:
                 result=referenced
             )
             return referenced
+
+        # 2b. Open a website ("open github.com", "go to https://..."): handled BEFORE the file router,
+        #     which would otherwise go hunting for a file called "github.com".
+        opened = self._open_website(text)
+        if opened is not None:
+            log_interaction(command=text, tool_called="open_website", result=opened)
+            return opened
 
         # 3. Local router (file, archive, time, web actions)
         local_result = route(text)
@@ -341,15 +423,44 @@ Give a concise, helpful response.""",
         print("🦾 Jarvis is online. Type 'exit' to quit.\n")
         while True:
             try:
-                user_input = input("You: ").strip()
+                if self.voice_on:
+                    typed = input("You (press Enter to speak): ").strip()
+                    user_input = typed or listen()
+                    if user_input and not typed:
+                        print(f"You said: {user_input}")
+                else:
+                    user_input = input("You: ").strip()
+
                 if not user_input:
                     continue
+                    
                 if is_exit(user_input):
                     self._sync_obsidian()
                     print("Jarvis: Goodbye, ma'am!")
+                    
+                    # ✅ Speak the goodbye if voice is on
+                    if self.voice_on:
+                        try:
+                            speak(to_speech("Goodbye, ma'am!"))
+                        except Exception as e:
+                            logger.warning(f"Speech failed: {e}")
+                            
                     time.sleep(2)
                     break
-                print(f"Jarvis: {self.process_command(user_input)}\n")
+                
+                # ✅ Track if voice is on before the command (so it speaks "Switching to text mode")
+                was_voice = self.voice_on 
+                
+                response = self.process_command(user_input)
+                print(f"Jarvis: {response}\n")
+                
+                # ✅ Speak the response
+                if was_voice or self.voice_on:
+                    try:
+                        speak(to_speech(response))
+                    except Exception as e:
+                        logger.warning(f"Speech failed: {e}")
+                        
             except KeyboardInterrupt:
                 print("\nJarvis: Interrupted. Goodbye!")
                 self._sync_obsidian()

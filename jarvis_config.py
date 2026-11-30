@@ -79,6 +79,8 @@ USER_ROOTS.extend(list(CUSTOM_PLACES.values()))
 PROTECTED_ROOTS = [
     Path(os.environ.get("SystemRoot", r"C:\Windows")),
     Path(os.environ.get("ProgramFiles", r"C:\Program Files")),
+    "CrossDevice",
+    "D:\\Git",
     Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")),
     Path(os.environ.get("ProgramData", r"C:\ProgramData")),
     HOME / "AppData",
@@ -116,9 +118,9 @@ TEXT_EXTENSIONS = {
 # Append to jarvis_config.py
 OPEN_WITH = {
     ".pdf": r"C:\Program Files\Mozilla Firefox\firefox.exe",
-    ".py": r"C:\Users\Intel\AppData\Local\Programs\Microsoft VS Code\Code.exe",
+    # ".py": r"C:\Users\Intel\AppData\Local\Programs\Microsoft VS Code\Code.exe", # ✅ Removed
 }
-FIND_MIN_SCORE = 70
+FIND_MIN_SCORE = 85
 INDEX_REFRESH_HOURS = 12
 
 # Limits
@@ -127,4 +129,4 @@ MAX_SCAN_ENTRIES = 1000
 MAX_READ_CHARS = 2000
 MAX_WRITE_BYTES = 1_000_000
 MAX_BACKUP_BYTES = 5_000_000
-CONFIRM_TTL_SECONDS = 120
+CONFIRM_TTL_SECONDS = 600

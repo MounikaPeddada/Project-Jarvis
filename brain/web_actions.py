@@ -7,6 +7,8 @@ web_actions.py - what Jarvis DOES with web search and the web AIs.
   followup(prompt)     continue the same chat with the AI that answered last
   ask_about_file(...)  "summarise report.pdf with deepseek" (always asks before anything leaves your PC)
   debug_screen(...)    capture the screen after a countdown and have a vision-capable AI find the bug
+  open_site(name)      open a website ("youtube", "github.com") in your normal browser
+  play_youtube(q)      open the first YouTube video for q (or just the results page) in your normal browser
 
 Privacy rule: nothing about your files or screen is ever sent without a yes, and the question names
 the cloud service. Secret-looking files and protected folders are refused outright, and so are files
@@ -17,7 +19,9 @@ from __future__ import annotations
 import logging
 import re
 import time
+import webbrowser
 from pathlib import Path
+from urllib.parse import quote_plus, urlparse
 from typing import Callable, List, Optional, Sequence, Tuple
 
 import jarvis_config as config
@@ -74,7 +78,7 @@ def _llm(llm: Optional[Callable]) -> Callable:
 
 def _label(provider: Optional[str]) -> str:
     names = {"deepseek": "DeepSeek", "chatgpt": "ChatGPT", "gemini": "Gemini", "claude": "Claude"}
-    return names.get(provider or "", "DeepSeek (or ChatGPT/Gemini if it's unavailable)")
+    return names.get(provider or "", "Gemini (or DeepSeek/ChatGPT if it's unavailable)")
 
 
 # --------------------------------------------------------- presenting answers
@@ -328,7 +332,7 @@ def debug_screen(provider: Optional[str] = None, capture: Optional[Callable] = N
     if provider in NO_IMAGE_PROVIDERS:
         return (f"❌ {_label(provider)}'s chat can't look at images. Try ChatGPT, Gemini or Claude, "
                 "or leave it out and I'll pick one that can.")
-    who = _label(provider) if provider else "ChatGPT (or Gemini/Claude if it's unavailable)"
+        who = _label(provider) if provider else "Gemini (or ChatGPT/Claude if it's unavailable)"
     prompt = ("This is a screenshot of my screen. Find the bug or error shown, explain the cause in plain "
               "words, and give the fix. Keep it short.")
 
@@ -353,3 +357,93 @@ def debug_screen(provider: Optional[str] = None, capture: Optional[Callable] = N
                   "service. Switch to the window with the problem, and make sure nothing private is visible. "
                   "Shall I?"),
     )
+
+
+# ------------------------------------------------------- open websites / YouTube
+KNOWN_SITES = {
+    "youtube": "https://www.youtube.com", "google": "https://www.google.com",
+    "gmail": "https://mail.google.com", "github": "https://github.com",
+    "chatgpt": "https://chatgpt.com", "claude": "https://claude.ai",
+    "gemini": "https://gemini.google.com", "deepseek": "https://chat.deepseek.com",
+    "leetcode": "https://leetcode.com", "hackerrank": "https://www.hackerrank.com",
+    "linkedin": "https://www.linkedin.com", "whatsapp": "https://web.whatsapp.com",
+    "notion": "https://www.notion.so", "stackoverflow": "https://stackoverflow.com",
+}
+# Only real domains: "notes.txt" must stay a FILE, so the ending has to be a known web TLD.
+_DOMAIN_RE = re.compile(
+    r"^(?:https?://)?(?:[a-z0-9-]+\.)+(?:com|org|net|in|io|ai|edu|dev|app|co|gov|ac)(?:/\S*)?$", re.I)
+_YT_VIDEO_RE = re.compile(r'"videoRenderer":\{"videoId":"([\w-]{11})"')   # organic videos (skips Shorts and ads)
+
+_LAST = {"query": None}      # what "play it" means: the last YouTube query
+
+
+def resolve_site(name: str) -> Optional[str]:
+    """A known name ("youtube") or a plain domain ("github.com") -> an http(s) URL; anything else -> None."""
+    n = name.strip().strip("\"'").rstrip(".,!?")
+    if n.lower() in KNOWN_SITES:
+        return KNOWN_SITES[n.lower()]
+    if _DOMAIN_RE.match(n):
+        return n if n.lower().startswith(("http://", "https://")) else "https://" + n
+    return None
+
+
+def _open_url(url: str) -> bool:
+    try:
+        return bool(webbrowser.open(url))
+    except webbrowser.Error as e:
+        logger.warning("Couldn't open the browser: %s", e)
+        return False
+
+
+def _spoken_name(url: str) -> str:
+    """'youtube' or 'github.com', never a full URL, so text-to-speech doesn't read out https://www..."""
+    for name, known in KNOWN_SITES.items():
+        if known == url:
+            return name
+    return (urlparse(url).hostname or url).removeprefix("www.")
+
+
+def open_site(name: str) -> str:
+    url = resolve_site(name)
+    if url is None:
+        return f"❌ I don't know a website called '{name}', ma'am."
+    return f"Opening {_spoken_name(url)}, ma'am." if _open_url(url) else "❌ I couldn't open your browser, ma'am."
+
+
+def _first_video_id(query: str) -> Optional[str]:
+    from brain import web_search as ws                    # reuses its checked fetcher (public URLs only)
+    _, html = ws.fetch_page("https://www.youtube.com/results?search_query=" + quote_plus(query))
+    m = _YT_VIDEO_RE.search(html)
+    return m.group(1) if m else None
+
+
+def play_youtube(query: str, play: bool = True) -> str:
+    """Open the first YouTube video for `query` in your normal (logged-in) browser.
+    play=False, or any trouble finding a video, opens the results page instead."""
+    query = " ".join((query or "").split())[:150]
+    if not query:
+        return "❌ What should I look up on YouTube, ma'am?"
+    url = "https://www.youtube.com/results?search_query=" + quote_plus(query)
+    _LAST["query"] = query
+    played = False
+    if play:
+        try:
+            vid = _first_video_id(query)      # shortcut: scrapes YouTube's page; falls back to results if it changes
+            if vid:
+                url, played = f"https://www.youtube.com/watch?v={vid}", True
+        except Exception as e:
+            logger.info("YouTube lookup failed (%s); opening the results page", e)
+    if not _open_url(url):
+        return "❌ I couldn't open your browser, ma'am."
+    if played:
+        return f"Playing {query}, ma'am."
+    if play:
+        return f"I couldn't start it directly, ma'am, so I've opened the YouTube results for {query}."
+    return f"Here are the YouTube results for {query}, ma'am."
+
+
+def play_last() -> str:
+    """\"play it\" / \"play that again\": replay the last YouTube query."""
+    if not _LAST["query"]:
+        return "What shall I play, ma'am?"
+    return play_youtube(_LAST["query"])

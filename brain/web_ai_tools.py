@@ -497,7 +497,7 @@ def _paste_files(page: Page, box, files: Sequence[str]) -> None:
         p = Path(f)
         mime = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
         payload.append({"name": p.name, "mime": mime, "b64": base64.b64encode(p.read_bytes()).decode("ascii")})
-    box.click()
+    box.focus()
     page.evaluate(_PASTE_JS, {"files": payload})
 
 
@@ -571,7 +571,7 @@ def _ask_on_page(page: Page, site: Site, prompt: str, new_chat: bool, timeout_s:
         page.wait_for_timeout(int(site.upload_wait_s * 1000))
 
     # 4. type the prompt (fill() works for <textarea> and contenteditable boxes) and send
-    box.click()
+    box.focus()
     box.fill(prompt)
     sent = False
     if site.send_sels:
@@ -674,7 +674,7 @@ ASKERS: Dict[str, Callable[..., str]] = {
     "gemini": ask_gemini,
     "claude": ask_claude,
 }
-DEFAULT_ORDER: Sequence[str] = ("deepseek", "chatgpt", "gemini", "claude")   # Claude stays last
+DEFAULT_ORDER: Sequence[str] = ("gemini", "deepseek", "chatgpt", "claude")   # Claude stays last (it has a daily limit)
 
 _COOLDOWN: Dict[str, float] = {}
 

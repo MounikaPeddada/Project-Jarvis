@@ -1,4 +1,5 @@
 import os
+import re
 import time
 import logging
 import requests
@@ -11,6 +12,8 @@ OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434").rstrip("/")
 MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:3b")
 CONNECT_TIMEOUT = 3                                   # offline server fails in 3s
 READ_TIMEOUT = float(os.getenv("OLLAMA_TIMEOUT", "120"))  # first call loads the model
+NUM_CTX = int(os.getenv("OLLAMA_NUM_CTX", "3072"))        # context window in tokens: lower = less video memory, but too low cuts off the prompt
+KEEP_ALIVE = os.getenv("OLLAMA_KEEP_ALIVE", "30m")        # how long the model stays in video memory when idle
 
 
 class BrainOfflineError(RuntimeError):
@@ -29,6 +32,12 @@ def check_server() -> None:
     installed = [m["name"] for m in r.json().get("models", [])]
     if MODEL not in installed and f"{MODEL}:latest" not in installed:
         raise BrainOfflineError(f"Model '{MODEL}' not installed. Run: ollama pull {MODEL}")
+
+
+def _is_hybrid_qwen3(model: str) -> bool:
+    """Plain qwen3 'thinks' before answering. The 2507 Instruct versions never think, so they need no switch."""
+    m = model.lower()
+    return "qwen3" in m and "instruct" not in m and "2507" not in m
 
 
 def call_llm(prompt: str, system: str | None = None, history: list | None = None,
@@ -51,13 +60,16 @@ def call_llm(prompt: str, system: str | None = None, history: list | None = None
         "model": MODEL,
         "messages": messages,
         "stream": False,
-        "keep_alive": "30m",              # keep the model in VRAM between commands
+        "keep_alive": KEEP_ALIVE,         # keep the model in VRAM between commands
         "options": {
             "temperature": temperature,
             "num_predict": max_tokens,
             "num_ctx": 4096,
         },
     }
+    if _is_hybrid_qwen3(MODEL):
+        payload["think"] = False                         # ask Ollama to skip the thinking phase...
+        messages[0 if system else -1]["content"] += " /no_think"   # ...and say so in the text too, because Ollama sometimes ignores the option
 
     start = time.time()
     try:
@@ -75,7 +87,8 @@ def call_llm(prompt: str, system: str | None = None, history: list | None = None
     if r.status_code >= 400:
         raise RuntimeError(f"Ollama error {r.status_code}: {r.text[:200]}")
 
-    text = r.json()["message"]["content"].strip()
+    text = r.json()["message"]["content"]
+    text = re.sub(r"<think>.*?(?:</think>|$)", "", text, flags=re.S).strip()   # drop thinking text, even if it was cut off unfinished
     logger.info(f"Local LLM replied in {time.time() - start:.2f}s")
     return text
 
@@ -86,7 +99,7 @@ def warm_up() -> None:
     Sends a tiny prompt (max 1 token) just to force Ollama to load the model.
     """
     try:
-        logger.info("🔥 Warming up the local model (loading into VRAM)...")
+        logger.info("🔥 Warming up the local model %s (loading into VRAM)...", MODEL)
         start = time.time()
         call_llm("hi", max_tokens=1)
         logger.info(f"✅ Model warmed up in {time.time() - start:.2f}s and ready!")

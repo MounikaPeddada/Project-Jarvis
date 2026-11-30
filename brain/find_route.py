@@ -1,7 +1,5 @@
 """
-find_route.py - plain-Python rules for 'find ...' and 'open ...' commands (no AI model needed).
-Put route_find() in your router AFTER route_web() and BEFORE the time/date rules.
-If you later add an app launcher ("open chrome"), put it BEFORE this one.
+find_route.py - plain-Python rules for 'find ...' and 'open ...' commands.
 """
 import re
 
@@ -20,6 +18,12 @@ _OPEN = re.compile(
     _PREFIX + r"open\s+(?:up\s+)?" + _ARTICLE + r"(.+?)\s*[?.!]?\s*$",
     re.IGNORECASE,
 )
+
+# ✅ Now captures the location as a group
+_LOCATION = re.compile(
+    r"\s+(?:in|from|inside|within|under)\s+(?:my\s+|the\s+)?(?P<loc>downloads?|desktop|documents?|pictures?|videos?|music)(?:\s+folder)?$",
+    re.IGNORECASE,
+)
 _NUMBER = re.compile(r"^(?:number\s+|match\s+|result\s+|option\s+)?(\d{1,2})$", re.IGNORECASE)
 
 
@@ -27,16 +31,31 @@ def _looks_like_path(text: str) -> bool:
     return "/" in text or "\\" in text or bool(re.match(r"^[A-Za-z]:", text))
 
 
+def _parse_target(text: str) -> tuple[str, str | None]:
+    """Returns (query, location)"""
+    text = text.strip()
+    loc = None
+    if m := _LOCATION.search(text):
+        loc = m.group("loc").lower()
+        # Remove the location phrase from the search query
+        text = text[:m.start()].strip()
+    return text, loc
+
+
 def route_find(text: str):
     """Return the reply for a find/open command, or None if this isn't one."""
     m = _SHOW.match(text)
     if m:
         from tools.fs.finder import search_files
-        return search_files(m.group(1))
+        q, loc = _parse_target(m.group(1))
+        return search_files(q, location=loc)
+        
     m = _FIND.match(text)
     if m:
         from tools.fs.finder import find_file
-        return find_file(m.group(1))
+        q, loc = _parse_target(m.group(1))
+        return find_file(q, location=loc)
+        
     m = _OPEN.match(text)
     if m:
         target = m.group(1).strip().strip("\"'")
@@ -47,6 +66,9 @@ def route_find(text: str):
         if _looks_like_path(target):
             from tools.fs.opener import open_file
             return open_file(target)
+            
         from tools.fs.finder import find_file
-        return find_file(target)
+        q, loc = _parse_target(target)
+        return find_file(q, location=loc)
+        
     return None
