@@ -6,6 +6,12 @@ _PATH = re.compile(r"(?:[A-Za-z]:[\\/]|\\\\)[^\s\"'<>|?*]*[^\s\"'<>|?*.,;:!?)]")
 _CONFIRM = re.compile(r"Is this the one, ma'am\?\s*(?P<path>.+?)\s*\((?P<info>[^)]*)\)\.?\s*Shall I open it\?", re.I | re.S)
 _ASIDE = re.compile(r"\s*\((?:yes\s*/\s*no|\d+\s+of\s+\d+|[^)]*(?:\b[KMG]?B\b|modified|folder)[^)]*)\)", re.I)
 _LIST_ITEM = re.compile(r"^\s*\d+\.\s", re.M)
+_DIR_HEAD = re.compile(r"^\W*📂\s*(?P<path>.+?)\s*\((?P<n>\d+)\s+items?\)", re.M)
+_DIR_DIR = re.compile(r"^\s*📁\s*(?P<name>.+?)/?\s*$", re.M)
+_DIR_FILE = re.compile(r"^\s*📄\s*(?P<name>.+?)\s*(?:\(\s*[\d.,]+\s*[KMGT]?B\s*\))?\s*$", re.M)
+_JUNK = re.compile(r"^(?:~\$|\.)|^(?:desktop\.ini|thumbs\.db)$|\.(?:tmp|bak)$", re.I)     # temp and system files nobody wants read out
+_NOTION_HEAD = re.compile(r"^\W*📝\s*(?P<page>[A-Za-z]+)\s*[—-]\s*(?P<n>\d+)\s+pending", re.M)
+_NOTION_TASK = re.compile(r"^\s*☐\s*(?P<t>.+?)\s*$", re.M)
 _PROVIDER_TAG = re.compile(r"^\s*\[(?:deepseek|chatgpt|gemini|claude)\]\s*", re.I)
 _CODE_BLOCK = re.compile(r"```.*?(?:```|$)", re.S)
 _CITE = re.compile(r"\[cite:[^\]]*\]|\[\d+(?:,\s*\d+)*\]")
@@ -47,8 +53,65 @@ def _shorten(text: str, max_sentences: int, max_chars: int):
     return out, False
 
 
+def _list_name(name: str) -> str:
+    """'jarvis_memory.zip' -> 'jarvis memory', 'Paystub_202609.pdf' -> 'Paystub' (long numbers are dropped)."""
+    stem = re.sub(r"\.\w{1,5}$", "", name)
+    words = [w for w in re.split(r"[_\s]+", stem) if w and not re.fullmatch(r"\d{3,}", w)]
+    return " ".join(words) or stem
+
+
+def _join(names: list) -> str:
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def _folder_listing(text: str):
+    """'📂 C:\\Users\\Intel\\Downloads (13 items) ...' -> a short spoken summary, or None if this isn't a listing."""
+    head = _DIR_HEAD.search(text)
+    if not head:
+        return None
+    where = _last_part(head["path"])
+    where = f"the {where[:-1]} drive" if where.endswith(":") else where
+    n = int(head["n"])
+    if n == 0:
+        return f"{where} is empty, ma'am."
+    dirs = [m["name"].strip() for m in _DIR_DIR.finditer(text)]
+    files = [m["name"].strip() for m in _DIR_FILE.finditer(text)]
+    junk = [x for x in dirs + files if _JUNK.search(x)]
+    dirs = [_list_name(d) for d in dirs if not _JUNK.search(d)]
+    files = [_list_name(f) for f in files if not _JUNK.search(f)]
+    out = f"{where[0].upper() + where[1:]} has {n} item{'s' if n != 1 else ''}, ma'am."
+    if dirs:
+        label = "Folder" if len(dirs) == 1 else "Folders"
+        out += f" {label}: " + (_join(dirs) if len(dirs) <= 5 else f"{', '.join(dirs[:4])}, and {len(dirs) - 4} more") + "."
+    if files:
+        out += " Files include " + (_join(files) if len(files) <= 3 else f"{', '.join(files[:3])}, and {len(files) - 3} more") + "."
+    if junk:
+        out += " Plus a few temporary files."
+    return out + " The full list is on your screen."
+
+
+def _notion_summary(text: str):
+    """'📝 November — 5 pending ...' -> a short spoken summary, or None."""
+    head = _NOTION_HEAD.search(text)
+    if not head:
+        return None
+    tasks = [m["t"] for m in _NOTION_TASK.finditer(text)]
+    n = int(head["n"])
+    out = f"You have {n} pending task{'s' if n != 1 else ''} on your {head['page']} page, ma'am."
+    if tasks:
+        shown = tasks if len(tasks) <= 4 else tasks[-4:]                     # the newest ones are at the bottom of the page
+        out += (" It is: " if len(shown) == 1 else " They are: " if len(tasks) <= 4 else " The latest are: ") + _join(shown) + "."
+    return out + " The full list is on your screen."
+
+
 def to_speech(text: str) -> str:
     text = text or ""
+    notion = _notion_summary(text)
+    if notion:
+        return notion
+    listing = _folder_listing(text)
+    if listing:
+        return listing
     n = len(_LIST_ITEM.findall(text))
     if n >= 2 and re.search(r"\bsay 'open", text, re.I):          # a list of matches: never read it out
         return f"I found {n} matches, ma'am. They're on the screen. Say open and a number."
