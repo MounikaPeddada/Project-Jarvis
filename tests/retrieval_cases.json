@@ -1,0 +1,269 @@
+{
+  "notion": {
+    "description": "Matching what you SAY to a pending Notion to-do (tools/notion_tools.best_match)",
+    "corpus": [
+      "sliding memory,personality fix",
+      "rag system",
+      "better memory",
+      "planning",
+      "speech to text",
+      "buy laptop charger",
+      "dsa arrays practice",
+      "finish arm workout",
+      "call mom",
+      "leetcode daily problem",
+      "update resume",
+      "fix chatgpt selector",
+      "write notion tests",
+      "learn sql joins",
+      "clean up downloads folder"
+    ],
+    "cases": [
+      {
+        "query": "rag system",
+        "expected": "rag system",
+        "kind": "exact"
+      },
+      {
+        "query": "planning",
+        "expected": "planning",
+        "kind": "exact"
+      },
+      {
+        "query": "call mom",
+        "expected": "call mom",
+        "kind": "exact"
+      },
+      {
+        "query": "update resume",
+        "expected": "update resume",
+        "kind": "exact"
+      },
+      {
+        "query": "learn sql joins",
+        "expected": "learn sql joins",
+        "kind": "exact"
+      },
+      {
+        "query": "better memory",
+        "expected": "better memory",
+        "kind": "exact"
+      },
+      {
+        "query": "speech",
+        "expected": "speech to text",
+        "kind": "partial"
+      },
+      {
+        "query": "charger",
+        "expected": "buy laptop charger",
+        "kind": "partial"
+      },
+      {
+        "query": "arrays",
+        "expected": "dsa arrays practice",
+        "kind": "partial"
+      },
+      {
+        "query": "workout",
+        "expected": "finish arm workout",
+        "kind": "partial"
+      },
+      {
+        "query": "downloads",
+        "expected": "clean up downloads folder",
+        "kind": "partial"
+      },
+      {
+        "query": "selector",
+        "expected": "fix chatgpt selector",
+        "kind": "partial"
+      },
+      {
+        "query": "sql",
+        "expected": "learn sql joins",
+        "kind": "partial"
+      },
+      {
+        "query": "daily problem",
+        "expected": "leetcode daily problem",
+        "kind": "partial"
+      },
+      {
+        "query": "resume",
+        "expected": "update resume",
+        "kind": "partial"
+      },
+      {
+        "query": "notion tests",
+        "expected": "write notion tests",
+        "kind": "partial"
+      },
+      {
+        "query": "text to speech",
+        "expected": "speech to text",
+        "kind": "reordered"
+      },
+      {
+        "query": "joins sql",
+        "expected": "learn sql joins",
+        "kind": "reordered"
+      },
+      {
+        "query": "mom call",
+        "expected": "call mom",
+        "kind": "reordered"
+      },
+      {
+        "query": "problem daily leetcode",
+        "expected": "leetcode daily problem",
+        "kind": "reordered"
+      },
+      {
+        "query": "charger laptop",
+        "expected": "buy laptop charger",
+        "kind": "reordered"
+      },
+      {
+        "query": "rack system",
+        "expected": "rag system",
+        "kind": "mishearing"
+      },
+      {
+        "query": "spech to text",
+        "expected": "speech to text",
+        "kind": "mishearing"
+      },
+      {
+        "query": "laptop chargers",
+        "expected": "buy laptop charger",
+        "kind": "mishearing"
+      },
+      {
+        "query": "call mum",
+        "expected": "call mom",
+        "kind": "mishearing"
+      },
+      {
+        "query": "updat resume",
+        "expected": "update resume",
+        "kind": "mishearing"
+      },
+      {
+        "query": "learn sequel joins",
+        "expected": "learn sql joins",
+        "kind": "mishearing"
+      },
+      {
+        "query": "planing",
+        "expected": "planning",
+        "kind": "mishearing"
+      },
+      {
+        "query": "memory",
+        "expected": null,
+        "kind": "ambiguous"
+      },
+      {
+        "query": "fix",
+        "expected": null,
+        "kind": "ambiguous"
+      },
+      {
+        "query": "zebra",
+        "expected": null,
+        "kind": "missing"
+      },
+      {
+        "query": "book flight",
+        "expected": null,
+        "kind": "missing"
+      },
+      {
+        "query": "walk the dog",
+        "expected": null,
+        "kind": "missing"
+      },
+      {
+        "query": "tax return",
+        "expected": null,
+        "kind": "missing"
+      },
+      {
+        "query": "water the plants",
+        "expected": null,
+        "kind": "missing"
+      },
+      {
+        "query": "voice typing",
+        "expected": "speech to text",
+        "kind": "paraphrase"
+      },
+      {
+        "query": "dictation feature",
+        "expected": "speech to text",
+        "kind": "paraphrase"
+      },
+      {
+        "query": "retrieval augmented generation",
+        "expected": "rag system",
+        "kind": "paraphrase"
+      },
+      {
+        "query": "refresh my cv",
+        "expected": "update resume",
+        "kind": "paraphrase"
+      },
+      {
+        "query": "email my mother",
+        "expected": "call mom",
+        "kind": "paraphrase"
+      },
+      {
+        "query": "chatgpt page broken",
+        "expected": "fix chatgpt selector",
+        "kind": "paraphrase"
+      },
+      {
+        "query": "sql join practice",
+        "expected": "learn sql joins",
+        "kind": "paraphrase"
+      },
+      {
+        "query": "tidy my downloads",
+        "expected": "clean up downloads folder",
+        "kind": "paraphrase"
+      },
+      {
+        "query": "the rag one",
+        "expected": "rag system",
+        "kind": "chatty"
+      },
+      {
+        "query": "that planning thing",
+        "expected": "planning",
+        "kind": "chatty"
+      },
+      {
+        "query": "the thing about the laptop charger",
+        "expected": "buy laptop charger",
+        "kind": "chatty"
+      },
+      {
+        "query": "my resume task",
+        "expected": "update resume",
+        "kind": "chatty"
+      },
+      {
+        "query": "the one about arm workout",
+        "expected": "finish arm workout",
+        "kind": "chatty"
+      },
+      {
+        "query": "the daily leetcode one",
+        "expected": "leetcode daily problem",
+        "kind": "chatty"
+      }
+    ]
+  }
+}

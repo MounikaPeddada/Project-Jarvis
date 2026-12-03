@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>J.A.R.V.I.S. HUD</title>
+<style>
+:root{
+  --cyan:#16d9f5;--cyan-dim:#087b91;--cyan-faint:rgba(22,217,245,.12);
+  --bg:#02080d;--panel:rgba(2,13,20,.62);--line:rgba(24,183,211,.30);
+  --muted:#397786;--text:#83dbe7;--good:#27e7c1;--bad:#ff6577;
+}
+*{box-sizing:border-box}
+html,body{width:100%;height:100%;margin:0;overflow:hidden;background:var(--bg);color:var(--text)}
+body{font-family:"Consolas","Lucida Console",monospace;letter-spacing:.035em;
+ background:radial-gradient(ellipse at 50% 53%,rgba(0,74,91,.13),transparent 42%),#02080d}
+.topbar{height:62px;position:absolute;inset:0 0 auto;display:flex;align-items:center;padding:0 3%;
+ border:1px solid rgba(28,181,207,.18);background:rgba(1,8,13,.92);z-index:5}
+.brand{width:34%;display:flex;align-items:center;gap:20px}
+.brand-mark{width:14px;height:14px;background:#087b8d;transform:rotate(45deg);box-shadow:0 0 15px #00d9f5}
+.brand-name{font-size:15px;letter-spacing:.32em;color:#50eaff;font-weight:bold}
+.brand-sub{font-size:9px;color:#397786;margin-top:4px;letter-spacing:.09em}
+.header-center{display:flex;gap:36px;align-items:center;justify-content:center;flex:1}
+.header-stat small{display:block;font-size:8px;color:#426b77;margin-bottom:4px}
+.header-stat strong{font-size:11px;color:#55e7f7}
+.status-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#16e6f5;box-shadow:0 0 10px #16e6f5;margin-right:8px}
+.header-right{width:25%;display:flex;justify-content:flex-end;align-items:center;gap:28px;color:#438b9a;font-size:17px}
+.profile{border:1px solid var(--line);border-radius:22px;padding:9px 14px;font-size:10px;color:#7ceafa}
+.layout{position:absolute;inset:88px 24px 24px;display:grid;grid-template-columns:minmax(245px,24%) minmax(400px,1fr) minmax(275px,24%);gap:24px}
+.left{display:grid;grid-template-rows:1.05fr .9fr .72fr;gap:24px;min-height:0}
+.right{display:grid;grid-template-rows:.78fr 1.22fr;gap:24px;min-height:0}
+.panel{position:relative;min-height:0;background:linear-gradient(135deg,rgba(3,20,29,.7),rgba(1,8,13,.55));border:1px solid rgba(20,152,180,.25);padding:18px 16px;overflow:hidden}
+.panel:before,.panel:after{content:"";position:absolute;width:8px;height:8px;border-color:#1ce4fa;border-style:solid;opacity:.85}
+.panel:before{top:-1px;left:-1px;border-width:2px 0 0 2px}
+.panel:after{right:-1px;bottom:-1px;border-width:0 2px 2px 0}
+.panel-head{display:flex;justify-content:space-between;align-items:center;padding-bottom:13px;border-bottom:1px solid rgba(38,143,163,.28);font-size:10px;letter-spacing:.18em;color:#6bb7c5}
+.panel-code{font-size:8px;color:#315d68;letter-spacing:.06em}
+.metric{margin-top:16px}
+.metric-row{display:flex;justify-content:space-between;align-items:baseline;font-size:10px;color:#477c88}
+.metric-row strong{font-size:15px;color:#57ddeb;font-weight:600}
+.bar{height:4px;background:rgba(28,99,114,.28);margin-top:8px;position:relative}
+.bar i{display:block;height:100%;width:0;background:#16cce7;box-shadow:0 0 8px rgba(22,217,245,.45);transition:width .5s}
+.subgrid{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-top:16px}
+.mini{border:1px solid rgba(24,140,164,.2);padding:10px 9px;background:rgba(0,0,0,.18);min-width:0}
+.mini small{display:block;font-size:8px;color:#3c7885;margin-bottom:7px}
+.mini strong{font-size:13px;color:#62e5f2;white-space:nowrap}
+.note{font-size:8px;color:#315e68;margin-top:10px;line-height:1.5}
+.centre{position:relative;display:flex;align-items:center;justify-content:center;min-height:0}
+.corner{position:absolute;width:128px;height:128px;opacity:.45}
+.corner.tl{top:0;left:0;border-top:1px solid var(--line);border-left:1px solid var(--line)}
+.corner.tr{top:0;right:0;border-top:1px solid var(--line);border-right:1px solid var(--line)}
+.corner.bl{bottom:0;left:0;border-bottom:1px solid var(--line);border-left:1px solid var(--line)}
+.corner.br{bottom:0;right:0;border-bottom:1px solid var(--line);border-right:1px solid var(--line)}
+.radar{width:min(44vw,390px);aspect-ratio:1;position:relative;display:grid;place-items:center}
+.ring{position:absolute;border:2px solid rgba(26,180,205,.3);border-radius:50%}
+.ring.outer{inset:0;border-style:dashed;border-width:2px;animation:rotate 35s linear infinite}
+.ring.mid{inset:7%;border-color:rgba(28,190,215,.35)}
+.ring.inner{inset:19%;border-color:rgba(28,190,215,.28)}
+.ring.core{inset:36%;border-color:rgba(24,213,240,.65);box-shadow:0 0 20px rgba(0,210,240,.12) inset}
+.cross{position:absolute;background:rgba(36,155,176,.24)}
+.cross.h{height:1px;width:100%}.cross.v{width:1px;height:100%}
+.sweep{position:absolute;inset:7%;border-radius:50%;background:conic-gradient(from 0deg,transparent 0 72%,rgba(0,210,240,.08) 78%,rgba(0,210,240,.0) 83%);animation:rotate 8s linear infinite}
+.pip{position:absolute;width:8px;height:24px;background:#13d9f4;box-shadow:0 0 12px #13d9f4;border-radius:2px}
+.pip.one{top:11%;left:29%;transform:rotate(-25deg)}.pip.two{bottom:12%;right:28%;transform:rotate(-25deg)}
+.core-label{position:relative;text-align:center;font-size:13px;font-weight:bold;line-height:1.45;color:#62efff;text-shadow:0 0 12px #00dfff}
+.core-label:before{content:"";position:absolute;inset:-22px;border:1px solid rgba(27,208,231,.18)}
+.bottom-control{position:absolute;bottom:7%;left:0;right:0;display:flex;flex-direction:column;align-items:center;gap:14px}
+.wave{height:30px;display:flex;align-items:center;gap:2px}
+.wave span{display:block;width:3px;height:var(--h);background:#16d8f3;opacity:.8;box-shadow:0 0 5px #16d8f3;animation:wave 1s ease-in-out infinite alternate}
+.wave span:nth-child(3n){animation-delay:.2s}.wave span:nth-child(4n){animation-delay:.4s}
+.mic-state{border:1px solid rgba(31,165,187,.28);border-radius:22px;padding:10px 20px;background:rgba(0,24,32,.5);font-size:10px;letter-spacing:.16em;color:#69dce9}
+.mic-state.listening{color:#fff;border-color:#1ce6f5;box-shadow:0 0 15px rgba(22,217,245,.18)}
+.activity-list{overflow:auto;margin-top:12px;max-height:calc(100% - 48px);font-size:9px;line-height:1.9}
+.activity{display:flex;gap:9px;color:#53818b;white-space:normal}
+.activity time{color:#315e68;flex:none}
+.activity .ok{color:#3ddbc2}.activity .fail{color:#ff7180}.activity .run{color:#5ee9fa}
+#chat-log{height:calc(100% - 100px);overflow:auto;display:flex;flex-direction:column;gap:9px;padding:13px 2px}
+.msg{font-size:10px;line-height:1.5;padding:8px 10px;max-width:94%;border-left:2px solid #168ca0;background:rgba(0,24,32,.28);overflow-wrap:anywhere}
+.msg.user{align-self:flex-end;color:#b8e9ee;border-color:#b8e9ee}
+.msg.jarvis{align-self:flex-start;color:#64cbd8}
+.inputline{display:flex;border:1px solid rgba(27,139,160,.3);height:36px}
+.inputline input{flex:1;min-width:0;background:transparent;border:0;outline:0;color:#8cebf4;padding:0 10px;font:10px Consolas}
+.inputline button{background:rgba(0,105,124,.35);border:0;color:#62dce9;padding:0 13px;cursor:pointer;font:10px Consolas}
+.inputline button:hover{background:#087d91}
+::-webkit-scrollbar{width:4px}::-webkit-scrollbar-thumb{background:#145262}
+@keyframes rotate{to{transform:rotate(360deg)}}
+@keyframes wave{to{transform:scaleY(.35);opacity:.45}}
+@media(max-width:900px){html,body{overflow:auto}.topbar{position:relative;height:58px}.brand{width:auto}.header-center{display:none}.header-right{flex:1}.layout{position:relative;inset:auto;margin:16px;grid-template-columns:1fr;gap:14px}.left{grid-template-rows:auto auto auto}.centre{min-height:520px;order:-1}.right{grid-template-rows:260px 350px}.radar{width:min(75vw,350px)}}
+</style>
+</head>
+<body>
+<header class="topbar">
+ <div class="brand"><div class="brand-mark"></div><div><div class="brand-name">JARVIS</div><div class="brand-sub">JUST A RATHER VERY INTELLIGENT SYSTEM</div></div></div>
+ <div class="header-center">
+  <div class="header-stat"><small>SYSTEM STATUS</small><strong><i class="status-dot"></i><span id="system-status">OPTIMAL</span></strong></div>
+  <div class="header-stat"><small>LOCAL TIME</small><strong id="clock">--:--:--</strong></div>
+ </div>
+ <div class="header-right"><span title="Notifications">♧</span><span title="Settings">⚙</span><span class="profile">JARVIS&nbsp; ●</span></div>
+</header>
+<main class="layout">
+ <section class="left">
+  <div class="panel">
+   <div class="panel-head"><span>SYSTEM //</span><span class="panel-code">GPU TELEMETRY</span></div>
+   <div class="metric"><div class="metric-row"><span>GPU TEMPERATURE</span><strong id="gpu-temp">N/A</strong></div></div>
+   <div class="metric"><div class="metric-row"><span>GPU UTILIZATION</span><strong id="gpu-util">N/A</strong></div><div class="bar"><i id="gpu-util-bar"></i></div></div>
+   <div class="metric"><div class="metric-row"><span>VRAM USED</span><strong id="vram-used">N/A</strong></div><div class="bar"><i id="vram-bar"></i></div></div>
+   <div class="note" id="gpu-note">Waiting for NVIDIA telemetry…</div>
+  </div>
+  <div class="panel">
+   <div class="panel-head"><span>SYSTEM //</span><span class="panel-code">PROCESSOR / MEMORY</span></div>
+   <div class="metric"><div class="metric-row"><span>CPU LOAD</span><strong id="cpu-load">N/A</strong></div><div class="bar"><i id="cpu-bar"></i></div></div>
+   <div class="metric"><div class="metric-row"><span>CPU TEMPERATURE</span><strong id="cpu-temp">N/A</strong></div></div>
+   <div class="metric"><div class="metric-row"><span>SYSTEM MEMORY</span><strong id="ram-used">N/A</strong></div><div class="bar"><i id="ram-bar"></i></div></div>
+   <div class="note">CPU temperature is shown only when Windows exposes a readable sensor.</div>
+  </div>
+  <div class="panel">
+   <div class="panel-head"><span>SYSTEM //</span><span class="panel-code">STORAGE / NETWORK</span></div>
+   <div class="metric"><div class="metric-row"><span>DISK USAGE</span><strong id="disk-used">N/A</strong></div><div class="bar"><i id="disk-bar"></i></div></div>
+   <div class="subgrid">
+    <div class="mini"><small>NETWORK SENT</small><strong id="net-sent">N/A</strong></div>
+    <div class="mini"><small>NETWORK RECEIVED</small><strong id="net-recv">N/A</strong></div>
+   </div>
+  </div>
+ </section>
+ <section class="centre">
+  <div class="corner tl"></div><div class="corner tr"></div><div class="corner bl"></div><div class="corner br"></div>
+  <div class="radar">
+   <div class="ring outer"></div><div class="ring mid"></div><div class="ring inner"></div><div class="ring core"></div>
+   <div class="cross h"></div><div class="cross v"></div><div class="sweep"></div>
+   <div class="pip one"></div><div class="pip two"></div>
+   <div class="core-label">JARVIS<br><span id="core-status">CORE ACTIVE</span></div>
+  </div>
+  <div class="bottom-control">
+   <div class="wave" aria-hidden="true"><span style="--h:12px"></span><span style="--h:23px"></span><span style="--h:17px"></span><span style="--h:28px"></span><span style="--h:14px"></span><span style="--h:24px"></span><span style="--h:18px"></span><span style="--h:29px"></span><span style="--h:13px"></span><span style="--h:21px"></span><span style="--h:16px"></span><span style="--h:25px"></span><span style="--h:12px"></span><span style="--h:19px"></span><span style="--h:14px"></span><span style="--h:22px"></span><span style="--h:11px"></span></div>
+   <div class="mic-state" id="mic-state">◉ &nbsp; AWAITING COMMAND...</div>
+  </div>
+ </section>
+ <section class="right">
+  <div class="panel">
+   <div class="panel-head"><span>SYSTEM ACTIVITY //</span><span class="panel-code">TASK MONITOR</span></div>
+   <div class="activity-list" id="activity-list"><div class="activity"><time>--:--:--</time><span class="run">Awaiting system activity…</span></div></div>
+  </div>
+  <div class="panel">
+   <div class="panel-head"><span>CHAT LOG //</span><span class="panel-code">JARVIS INTERACTION</span></div>
+   <div id="chat-log"><div class="msg jarvis">Good day, ma'am. Systems are online and awaiting your instructions.</div></div>
+   <div class="inputline"><input id="user-input" type="text" placeholder="Enter command..." autocomplete="off"><button id="send-btn">SEND</button></div>
+  </div>
+ </section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+function addMessage(who,text){const d=document.createElement('div');d.className='msg '+who;d.textContent=(who==='user'?'YOU: ':'JARVIS: ')+text;$('chat-log').appendChild(d);$('chat-log').scrollTop=$('chat-log').scrollHeight;}
+function addActivity(item){const row=document.createElement('div');row.className='activity';const time=document.createElement('time');time.textContent=item.time||new Date().toLocaleTimeString();const label=document.createElement('span');label.className=item.status==='failed'?'fail':item.status==='running'?'run':'ok';label.textContent=(item.status||'completed').toUpperCase()+'  '+(item.task||'Task');row.append(time,label);$('activity-list').prepend(row);while($('activity-list').children.length>50)$('activity-list').lastChild.remove();}
+async function sendMessage(){const input=$('user-input'),text=input.value.trim();if(!text)return;input.value='';addMessage('user',text);$('mic-state').textContent='◉  PROCESSING COMMAND...';$('core-status').textContent='PROCESSING';try{const r=await fetch('/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:text})});const data=await r.json();addMessage('jarvis',data.reply||'No response received.');if(data.activity)addActivity(data.activity);}catch(e){addMessage('jarvis','Unable to connect to the Jarvis server.');addActivity({status:'failed',task:'Chat request failed'});}finally{$('mic-state').textContent='◉  AWAITING COMMAND...';$('core-status').textContent='CORE ACTIVE';}}
+$('send-btn').addEventListener('click',sendMessage);$('user-input').addEventListener('keydown',e=>{if(e.key==='Enter')sendMessage();});
+function fmtBytes(n){if(n==null)return'N/A';const u=['B','KB','MB','GB','TB'];let i=0;while(n>=1024&&i<u.length-1){n/=1024;i++;}return n.toFixed(i?1:0)+' '+u[i];}
+async function pollStats(){try{const r=await fetch('/stats');const d=await r.json();$('cpu-load').textContent=d.cpu_percent==null?'N/A':d.cpu_percent.toFixed(0)+'%';$('cpu-bar').style.width=(d.cpu_percent||0)+'%';$('ram-used').textContent=d.ram_used_gb==null?'N/A':d.ram_used_gb.toFixed(1)+' / '+d.ram_total_gb.toFixed(1)+' GB';$('ram-bar').style.width=(d.ram_percent||0)+'%';$('gpu-temp').textContent=d.gpu_temp_c==null?'N/A':d.gpu_temp_c+' °C';$('gpu-util').textContent=d.gpu_util_percent==null?'N/A':d.gpu_util_percent+'%';$('gpu-util-bar').style.width=(d.gpu_util_percent||0)+'%';$('vram-used').textContent=d.vram_used_mb==null?'N/A':(d.vram_used_mb/1024).toFixed(1)+' / '+(d.vram_total_mb/1024).toFixed(1)+' GB';$('vram-bar').style.width=(d.vram_percent||0)+'%';$('gpu-note').textContent=d.gpu_name?d.gpu_name:(d.gpu_error||'NVIDIA telemetry unavailable');$('cpu-temp').textContent=d.cpu_temp_c==null?'N/A':d.cpu_temp_c+' °C';$('disk-used').textContent=d.disk_percent==null?'N/A':d.disk_percent+'%';$('disk-bar').style.width=(d.disk_percent||0)+'%';$('net-sent').textContent=fmtBytes(d.net_sent_bytes);$('net-recv').textContent=fmtBytes(d.net_recv_bytes);$('system-status').textContent='OPTIMAL';}catch(e){$('system-status').textContent='OFFLINE';}}
+async function pollActivity(){try{const r=await fetch('/activity');const d=await r.json();if(d.items){$('activity-list').innerHTML='';d.items.slice(-30).reverse().forEach(addActivity);}}catch(e){}}
+setInterval(()=>{$('clock').textContent=new Date().toLocaleTimeString('en-GB');},1000);$('clock').textContent=new Date().toLocaleTimeString('en-GB');
+setInterval(pollStats,2000);pollStats();setInterval(pollActivity,3000);pollActivity();
+</script>
+</body>
+</html>

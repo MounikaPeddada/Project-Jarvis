@@ -1,6 +1,6 @@
 """
 notion_route.py - voice/text commands for your Notion to-dos and pages.
-Now with Context Memory: if you just asked for a Notion list, you can say 
+Now with Context Memory: if you just asked for a Notion list, you can say
 "tick the 1st one" without needing to say "notion" again!
 """
 import os
@@ -22,7 +22,16 @@ OPEN_NOTION_RE = re.compile(rf"^{PRE}open\s+(?:my\s+)?notion{TAIL}", re.I)
 ADD_RE = re.compile(
     rf"^{PRE}{OPEN}add\s+(?:a\s+|an\s+)?(?:task\s+|to[\s-]?do\s+)?(?P<task>.+?)\s+(?:to|in|on)\s+(?:my\s+|the\s+)?notion"
     rf"(?:\s+(?:to[\s-]?do(?:\s+list)?|page|tasks?|list))?(?:\s+(?:for|in)\s+(?P<month>[a-z]+))?{TAIL}", re.I)
-    
+
+ADD_HEADING_RE = re.compile(
+    rf"^{PRE}{OPEN}(?:add|create|insert)\s+"
+    rf"(?:a\s+)?(?:new\s+)?(?:header|heading)\s+"
+    rf"(?:called\s+|named\s+)?(?P<heading>.+?)\s+"
+    rf"(?:to|in|on)\s+(?:my\s+)?notion"
+    rf"(?:\s+page)?{TAIL}",
+    re.I
+)
+
 TICK_RE = re.compile(
     rf"^{PRE}{OPEN}(?:mark|tick|check\s+off|check|complete|finish|cross\s+off)\s+(?:off\s+)?(?:the\s+)?(?P<task>.+?)"
     rf"(?:\s+(?:task|one|item|to[\s-]?do))?(?:\s+(?:as\s+)?(?:done|complete|completed|finished|off))?"
@@ -30,13 +39,13 @@ TICK_RE = re.compile(
 
 NAME_LEAD = (r"(?:(?:and|then|,)\s*)?(?:(?:name|call|title)\s+(?:it|the\s+page|this\s+page)\s+|named\s+|called\s+|titled\s+|"
              r"with\s+(?:the\s+)?(?:name|title)\s+)")
-             
+
 CREATE_RE = re.compile(
     rf"^{PRE}{OPEN}(?:create|make|start|new)\s+(?:a\s+|an\s+)?(?:new\s+)?(?:notion\s+)?page"
     rf"(?:\s+(?:in|on|to|inside)\s+(?:my\s+)?notion)?"
     rf"\s*{NAME_LEAD}[:\"“'‘]?\s*(?P<title>.+?)[\"”'’]?"
     rf"(?:\s+(?:in|on)\s+(?:my\s+)?notion)?{TAIL}", re.I)
-    
+
 CREATE_BARE_RE = re.compile(
     rf"^{PRE}{OPEN}(?:create|make|start|new)\s+(?:a\s+|an\s+)?(?:new\s+)?"
     rf"(?:notion\s+page|page\s+(?:in|on|to)\s+(?:my\s+)?notion){TAIL}", re.I)
@@ -60,8 +69,18 @@ ORDINAL_MAP = {
     "10": 10, "10th": 10, "tenth": 10, "ten": 10
 }
 
-# ✅ THIS IS THE NEW MAGIC: A memory flag for the router
+SECTION_TICK_RE = re.compile(
+    rf"^{PRE}{OPEN}(?:mark|tick|check\s+off|check|complete|finish|cross\s+off)\s+"
+    rf"(?:the\s+)?(?P<ord>\d+(?:st|nd|rd|th)?|first|second|third|fourth|fifth|"
+    rf"sixth|seventh|eighth|ninth|tenth|one|two|three|four|five|six|seven|eight|nine|ten)\s+"
+    rf"(?:task|one|item)\s+(?:in|under)\s+(?:the\s+)?"
+    rf"(?P<section>.+?)(?:\s+header)?"
+    rf"(?:\s+(?:in|on)\s+(?:my\s+)?notion)?{TAIL}",
+    re.I
+)
+
 _NOTION_CONTEXT = False
+
 
 def _month_in(text: str):
     for w in re.findall(r"[a-z]+", text.lower()):
@@ -71,14 +90,17 @@ def _month_in(text: str):
             return SHORT[w].capitalize()
     return None
 
+
 def _open_notion() -> None:
     try:
         os.startfile("notion://")
     except (AttributeError, OSError):
         webbrowser.open("https://www.notion.so")
 
+
 def _open_url(url: str) -> None:
-    if not url: return
+    if not url:
+        return
     try:
         os.startfile(url.replace("https://", "notion://", 1))
     except (AttributeError, OSError):
@@ -88,22 +110,21 @@ def _open_url(url: str) -> None:
 def route_notion(text: str):
     global _NOTION_CONTEXT
     raw = (text or "").strip()
-    
-    # If the user mentions "notion", we definitely turn context ON.
+
     if NOTION.search(raw):
         _NOTION_CONTEXT = True
-        
+
     creating = CREATE_RE.match(raw) or CREATE_BARE_RE.match(raw)
-    
-    # If context is OFF and no mention of notion, ignore it.
+
     if not _NOTION_CONTEXT and not (creating and not REQUIRE_NOTION_FOR_PAGES):
         return None
-        
-    # If context is ON, but the user asks for something else entirely (like "what time is it"), turn it OFF.
-    if not NOTION.search(raw) and re.match(r'^(?:what time|what date|find|open chrome|search web|zip|unzip)\b', raw, re.I):
+
+    if not NOTION.search(raw) and re.match(
+        r"^(?:what time|what date|find|open chrome|search web|zip|unzip)\b", raw, re.I
+    ):
         _NOTION_CONTEXT = False
         return None
-        
+
     try:
         # --- open notion ---
         if OPEN_NOTION_RE.match(raw):
@@ -120,40 +141,77 @@ def route_notion(text: str):
 
             def make_page():
                 message, url = nt.create_page(parent_id, title, parent_name)
-                if want_open: _open_url(url)
+                if want_open:
+                    _open_url(url)
                 return message
 
             _NOTION_CONTEXT = True
             return confirm_manager.add(
-                f"create the page '{title}' in Notion", 
+                f"create the page '{title}' in Notion",
                 make_page,
                 question=f"Create a page named '{title}' inside '{parent_name}' in Notion, ma'am?"
             )
-            
+
         if CREATE_BARE_RE.match(raw):
             return "What should the page be called, ma'am? Say: create a notion page named, and then the name."
 
+        # --- add a heading inside a month page ---
+        # This must be checked BEFORE ADD_RE so "add heading..." isn't treated as a task.
+        if m := ADD_HEADING_RE.match(raw):
+            heading = m["heading"].strip()
+            month = _month_in(heading) or _month_in(raw)
+            page_id, page_name, heading = nt.plan_add_heading(heading, month)
+            _NOTION_CONTEXT = True
+
+            return confirm_manager.add(
+                f"add heading '{heading}' to Notion",
+                lambda: nt.add_heading(page_id, heading, page_name),
+                question=f"Add the heading '{heading}' to your {page_name} page, ma'am?"
+            )
+
         # --- to-dos ---
         month = _month_in(raw)
-        
+
         if m := ADD_RE.match(raw):
             task = m["task"].strip()
             month = _month_in(m["month"] or "") or month
             page_id, name = nt.plan_add(month)
             _NOTION_CONTEXT = True
             return confirm_manager.add(
-                f"add '{task}' to Notion", 
+                f"add '{task}' to Notion",
                 lambda: nt.add_todo(page_id, task, name),
-                question=f"Add '{task}' to your {name} page in Notion, ma'am?"
+                question=f"Add '{task}' to your {name} page, ma'am?"
             )
-            
+
+        # --- tick a numbered task inside a specific heading ---
+        if m := SECTION_TICK_RE.match(raw):
+            ordinal_str = m["ord"].lower()
+            index = ORDINAL_MAP.get(ordinal_str)
+
+            if index:
+                heading = m["section"].strip()
+                month = _month_in(heading) or _month_in(raw)
+                block_id, task = nt.plan_tick_by_index(index, month, heading=heading)
+                _NOTION_CONTEXT = True
+
+                return confirm_manager.add(
+                    f"tick '{task}' under '{heading}' in Notion",
+                    lambda: nt.tick(block_id, task),
+                    question=f"Tick task number {index} ('{task}') under '{heading}'' in Notion, ma'am?"
+                )
+
         if m := TICK_RE.match(raw):
             query = m["task"].strip()
-            query = re.sub(r'\b(?:in|on|from)\s+(?:my\s+)?notion(?:\s+to\s+do\s+list)?\b', '', query, flags=re.I).strip()
-            
-            # Check if the user asked to tick by number
-            match = re.match(r'^(?:the\s+|number\s+)?(?P<ord>\d+(?:st|nd|rd|th)?|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|one|two|three|four|five|six|seven|eight|nine|ten)(?:\s+(?:task|one|item))?$', query, re.I)
-            
+            query = re.sub(
+                r"\b(?:in|on|from)\s+(?:my\s+)?notion(?:\s+to\s+do\s+list)?\b",
+                "", query, flags=re.I
+            ).strip()
+
+            match = re.match(
+                r"^(?:the\s+|number\s+)?(?P<ord>\d+(?:st|nd|rd|th)?|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|one|two|three|four|five|six|seven|eight|nine|ten)(?:\s+(?:task|one|item))?$",
+                query, re.I
+            )
+
             if match:
                 ordinal_str = match.group("ord").lower()
                 index = ORDINAL_MAP.get(ordinal_str)
@@ -162,33 +220,32 @@ def route_notion(text: str):
                         block_id, task = nt.plan_tick_by_index(index, month)
                         _NOTION_CONTEXT = True
                         return confirm_manager.add(
-                            f"tick '{task}' in Notion", 
+                            f"tick '{task}' in Notion",
                             lambda: nt.tick(block_id, task),
                             question=f"Tick number {index} ('{task}') in Notion, ma'am?"
                         )
                     except nt.NotionError as e:
                         return f"❌ {e}"
 
-            # Fall back to fuzzy search by name
             block_id, task = nt.plan_tick(query, month)
             if re.search(r"\bopen\s+notion\b", raw, re.I):
                 _open_notion()
             _NOTION_CONTEXT = True
             return confirm_manager.add(
-                f"tick '{task}' in Notion", 
+                f"tick '{task}' in Notion",
                 lambda: nt.tick(block_id, task),
                 question=f"Tick '{task}' in Notion, ma'am?"
             )
-            
+
         if PENDING_WORDS.search(raw):
             if re.search(r"\bopen\s+notion\b", raw, re.I):
                 _open_notion()
-            _NOTION_CONTEXT = True  # ✅ Turn context ON when listing tasks
+            _NOTION_CONTEXT = True
             return nt.list_pending(month)
-            
+
     except nt.NotionError as e:
         return f"❌ {e}"
     except Exception as e:
         return f"❌ Notion action failed: {e}"
-        
+
     return None
