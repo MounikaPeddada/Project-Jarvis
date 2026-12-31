@@ -27,6 +27,7 @@ from tools.fs.finder import get_index
 # Load optional helpers independently so one missing module doesn't disable the other.
 memory_tools = None
 web_open = None
+metrics = None
 
 try:
     from tools import memory_tools  # learned shortcuts and corrections
@@ -44,6 +45,12 @@ from brain.prompts import (CHAT_SHOTS, CHAT_SYSTEM, FILE_EXAMPLES, FILE_RULES, b
                            choose_mode, describe_tools, EXPLICIT_FILE_WORDS)
 from brain.conversation import ChatMemory, resolve_reference, social_reply
 from brain.router import route
+from brain import multistep
+
+try:
+    from tools import metrics  # latency numbers: logs/latency.jsonl ("what's your latency")
+except ImportError as e:
+    logger.warning("Latency metrics unavailable: %s", e)
 from voice.speak import speak, _load as load_voice
 from voice.speech_text import to_speech
 from voice.listen import listen
@@ -214,6 +221,10 @@ class JarvisAgent:
         self.base_prompt = build_system_prompt(describe_tools(base_tools))
         self.file_prompt = build_system_prompt(describe_tools(file_tools), FILE_EXAMPLES, FILE_RULES)
         self.memory = ChatMemory()
+        self._queue: List[str] = []                       # steps waiting for the answer to a question
+        self._ms_ctx = multistep.Context()                # what the earlier steps of one sentence were about
+        self.last_parts = None                            # the reply of each step of the last command (for speaking)
+        self._path = "other"                              # which part handled the last command (for the latency report)
         logger.info("🦾 Jarvis Agent initialized")
 
     def _sanitize_input(self, user_input: str) -> Tuple[bool, str]:
@@ -225,6 +236,16 @@ class JarvisAgent:
 
     # ------------------------------------------------------------------ main entry
     def process_command(self, user_input: str) -> str:
+        """Run one typed or spoken message, and time it (tools/metrics.py keeps only the number, never the words)."""
+        start = time.perf_counter()
+        self._path, self.last_parts = "other", None
+        try:
+            return self._process_command(user_input)
+        finally:
+            if metrics:
+                metrics.record("command", (time.perf_counter() - start) * 1000, path=self._path)
+
+    def _process_command(self, user_input: str) -> str:
         is_valid, sanitized = self._sanitize_input(user_input)
         if not is_valid:
             return f"Invalid input: {sanitized}"
@@ -235,6 +256,10 @@ class JarvisAgent:
             
         logger.info(f"Processing command: {sanitized[:100]}...")
 
+        if metrics and (stats := metrics.handle(sanitized)):          # "what's your latency" / "what's your retrieval accuracy"
+            self._path = "metrics"
+            return stats
+
         # A pending "Is this the one?" question would swallow these two "no" sentences, so handle them first:
         #   "no, I meant leetcode.com"    -> cancel the question; the correction below teaches the shortcut and opens the site
         #   "no, open the leetcode site"  -> cancel the question and run the new command instead
@@ -244,6 +269,13 @@ class JarvisAgent:
             elif m := _NO_THEN.match(sanitized):
                 confirm_manager.clear()
                 sanitized = m["rest"]
+
+        # Several commands in one sentence: "open youtube, whats pending in my notion, play candy, tick 1st one".
+        if not confirm_manager.has_pending():
+            self._queue = []                                          # steps left over from a question nobody answered
+            steps = multistep.split_commands(sanitized)
+            if len(steps) > 1:
+                return self._run_steps(sanitized, steps)
 
         # Learned shortcuts and corrections. Only ever fed what the USER typed; skipped while a
         # confirmation is still pending so a plain "yes"/"no" is never reinterpreted.
@@ -263,6 +295,34 @@ class JarvisAgent:
         return turn.finish(reply) if turn else reply            # adds "Noted, ma'am..." when something was learned
 
     
+    def _one_step(self, text: str) -> str:
+        """One command out of a multi-step sentence: the same path a single command takes."""
+        turn = memory_tools.preprocess(text) if memory_tools and not confirm_manager.has_pending() else None
+        if turn is not None and turn.reply is not None:
+            self._path = "memory"
+            return turn.reply
+        focus.begin_command()
+        try:
+            reply = self._handle(turn.text if turn else text)
+        finally:
+            focus.end_command()
+        return turn.finish(reply) if turn else reply
+
+    def spoken(self, response: str) -> str:
+        """What to SAY for the last command: each step of a multi-step sentence is turned into speech on its own."""
+        return " ".join(to_speech(p) for p in (self.last_parts or [response]))
+
+    def _run_steps(self, original: str, steps: List[str]) -> str:
+        if len(steps) > multistep.STEP_CAP:
+            return f"That's more than {multistep.STEP_CAP} things at once, ma'am. Shall we take them in smaller groups?"
+        self._ms_ctx = multistep.Context()
+        replies, self._queue = multistep.run_steps(steps, self._one_step, confirm_manager.has_pending, self._ms_ctx)
+        self._path = "multi"
+        self.last_parts = replies
+        text = multistep.join_replies(replies)
+        self.memory.add(original, text)
+        return text
+
     def _open_website(self, text: str):
         """'open github.com' -> opens it in the normal browser. None if this isn't about a website."""
         if not web_open or not (m := _OPEN_RE.match(text)):
@@ -278,12 +338,21 @@ class JarvisAgent:
         # 1. Pending confirmation
         if confirm_manager.has_pending():
             outcome = confirm_manager.handle(text)
+            if outcome is None:
+                self._queue = []                                          # the question was dropped, so the steps waiting on it are too
             if outcome is not None:
                 log_interaction(
                     command=text,
                     tool_called="confirm",
                     result=outcome
                 )
+                self._path = "confirm"
+                if self._queue and not confirm_manager.has_pending():     # the rest of a multi-step sentence
+                    steps, self._queue = self._queue, []
+                    more, self._queue = multistep.run_steps(steps, self._one_step, confirm_manager.has_pending, self._ms_ctx)
+                    self.last_parts = [outcome] + more
+                    self._path = "multi"
+                    outcome = multistep.join_replies([outcome] + more)
                 return outcome
 
         # 2. Reference resolution
@@ -299,6 +368,7 @@ class JarvisAgent:
                 tool_called="reference",
                 result=referenced
             )
+            self._path = "reference"
             return referenced
 
         # 2b. Open a website ("open github.com", "go to https://..."): handled BEFORE the file router,
@@ -306,6 +376,7 @@ class JarvisAgent:
         opened = self._open_website(text)
         if opened is not None:
             log_interaction(command=text, tool_called="open_website", result=opened)
+            self._path = "open_website"
             return opened
 
         # 3. Local router (file, archive, time, web actions)
@@ -325,6 +396,7 @@ class JarvisAgent:
                 tool_called="router",
                 result=local_result
             )
+            self._path = "router"
             return local_result
 
         # 4. Small talk
@@ -335,11 +407,13 @@ class JarvisAgent:
                 tool_called="social",
                 result=chat
             )
+            self._path = "social"
             return chat
 
         # 5. Normal model handling
         try:
             mode = choose_mode(text)
+            self._path = "chat" if mode == "chat" else "tools"
 
             if mode == "chat":
                 return self._chat(text)
@@ -353,6 +427,10 @@ class JarvisAgent:
 
     # ------------------------------------------------------------------ chat mode
     def _chat(self, text: str) -> str:
+        if multistep.looks_like_action(text):            # a command no rule understood: a small model would pretend it did it
+            self._path = "unclear"
+            return ("I didn't catch how to do that, ma'am. Try 'open ...', 'play ... on youtube', "
+                    "'ask gemini ...' or 'find ...'.")
         reply = clean_chat_reply(call_llm(
             text, system=CHAT_SYSTEM, history=CHAT_SHOTS + self.memory.window(),
             temperature=0.6, max_tokens=200,
@@ -457,7 +535,7 @@ Give a concise, helpful response.""",
                 # ✅ Speak the response
                 if was_voice or self.voice_on:
                     try:
-                        speak(to_speech(response))
+                        speak(self.spoken(response))
                     except Exception as e:
                         logger.warning(f"Speech failed: {e}")
                         

@@ -52,3 +52,5 @@
 {"ts": 1796293035.029, "kind": "llm", "ms": 14560.62, "load_ms": 12110.4, "prompt_tokens": 30, "prompt_ms": 382.9, "gen_tokens": 1, "gen_ms": 0.0}
 {"ts": 1796293087.879, "kind": "llm", "ms": 3159.74, "load_ms": 17.2, "prompt_tokens": 30, "prompt_ms": 1095.8, "gen_tokens": 1, "gen_ms": 0.0}
 {"ts": 1796293182.006, "kind": "llm", "ms": 3817.06, "load_ms": 19.6, "prompt_tokens": 354, "prompt_ms": 619.2, "gen_tokens": 20, "gen_ms": 667.3}
+{"ts": 1796733172.531, "kind": "llm", "ms": 31943.68, "load_ms": 25995.0, "prompt_tokens": 30, "prompt_ms": 645.5, "gen_tokens": 1, "gen_ms": 0.0}
+{"ts": 1797328691.79, "kind": "llm", "ms": 18313.85, "load_ms": 15699.8, "prompt_tokens": 30, "prompt_ms": 557.8, "gen_tokens": 1, "gen_ms": 0.0}

@@ -110,11 +110,14 @@ def _shorten(answer: str, question: str, llm: Optional[Callable]) -> str:
 
 
 def present_answer(provider: str, answer: str, question: str, llm: Optional[Callable] = None) -> str:
-    """Short answers are shown whole; long ones are summarised and the full text saved to a file.
+    """Answers are shown whole (long ones are also saved to a file). Set WEB_SUMMARISE = True in the config to have
+    the local model summarise long ones instead.
     `question` should be a SHORT title, never a prompt that contains a file's text."""
     if len(answer) <= _cfg("WEB_SHORTEN_OVER", 900):
         return f"[{provider}] {answer}"
     path = _save_answer(provider, question, answer)
+    if not _cfg("WEB_SUMMARISE", False):               # default: show the whole answer; speech says it is on the screen
+        return f"[{provider}] {answer}" + (f"\n(Also saved to {display_name(path)}.)" if path else "")
     summary = _shorten(answer, question, llm)
     note = f"\n(Full answer saved to {display_name(path)}. Say 'read it' to see all of it.)" if path else ""
     return f"[{provider}] {summary}{note}"

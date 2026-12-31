@@ -12,6 +12,10 @@ _DIR_FILE = re.compile(r"^\s*📄\s*(?P<name>.+?)\s*(?:\(\s*[\d.,]+\s*[KMGT]?B\s
 _JUNK = re.compile(r"^(?:~\$|\.)|^(?:desktop\.ini|thumbs\.db)$|\.(?:tmp|bak)$", re.I)     # temp and system files nobody wants read out
 _NOTION_HEAD = re.compile(r"^\W*📝\s*(?P<page>[A-Za-z]+)\s*[—-]\s*(?P<n>\d+)\s+pending", re.M)
 _NOTION_TASK = re.compile(r"^\s*☐\s*(?P<t>.+?)\s*$", re.M)
+_PRETTY = {"deepseek": "DeepSeek", "chatgpt": "ChatGPT", "gemini": "Gemini", "claude": "Claude"}
+_ANY_TAG = re.compile(r"^\s*\[(deepseek|chatgpt|gemini|claude)\]", re.M | re.I)
+_SAVED_NOTE = re.compile(r"\n?\(\s*(?:Full answer|Also saved)[^)]*\)", re.I)
+SHORT_ANSWER = 200                 # an answer this short, with no code or lists, is simply read out
 _PROVIDER_TAG = re.compile(r"^\s*\[(?:deepseek|chatgpt|gemini|claude)\]\s*", re.I)
 _CODE_BLOCK = re.compile(r"```.*?(?:```|$)", re.S)
 _CITE = re.compile(r"\[cite:[^\]]*\]|\[\d+(?:,\s*\d+)*\]")
@@ -104,8 +108,22 @@ def _notion_summary(text: str):
     return out + " The full list is on your screen."
 
 
+def _web_answer_speech(text: str, tags: list):
+    """An answer from another AI: read it only if it is short and plain; otherwise just say it is on the screen."""
+    names = list(dict.fromkeys(_PRETTY[t.lower()] for t in tags))
+    if len(tags) == 1:
+        body = _SAVED_NOTE.sub("", _PROVIDER_TAG.sub("", text, count=1)).strip()
+        plain = " ".join(body.split())
+        if plain and len(plain) <= SHORT_ANSWER and "```" not in body and body.count("\n") <= 2:
+            return to_speech(plain)
+        return f"I'm displaying {names[0]}'s answer on your screen, ma'am."
+    return f"I'm displaying the answers from {_join(names)} on your screen, ma'am."
+
+
 def to_speech(text: str) -> str:
     text = text or ""
+    if tags := _ANY_TAG.findall(text):
+        return _web_answer_speech(text, tags)
     notion = _notion_summary(text)
     if notion:
         return notion

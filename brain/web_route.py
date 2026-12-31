@@ -7,12 +7,13 @@ Extraction happens on the ORIGINAL text, so file paths and queries keep their ca
 """
 import re
  
-from brain import web_actions, web_browser, web_open
+from brain import ai_commands, web_actions, web_browser, web_open
  
 PROVIDERS = ("deepseek", "chatgpt", "gemini", "claude")
 PROV = "|".join(PROVIDERS)
 EXT = r"(?:txt|pdf|py|docx|png|jpg|md|json|csv|cs|java|cpp)"
-PRE = r"(?:(?:hey|hi|ok|okay|jarvis|please|pls|plz|can\s+(?:you|u)|could\s+(?:you|u)|would\s+(?:you|u))\b[,\s]*)*"
+PRE = (r"(?:(?:hey|hi|ok|okay|jarvis|please|pls|plz|thanks|thank\s+you|alright|all\s+right|so|well|um+|uh+|"
+       r"can\s+(?:you|u)|could\s+(?:you|u)|would\s+(?:you|u))\b[,.!\s]*)*")
  
 FILE_RE = re.compile(
     rf"^{PRE}(?:ask\s+(?P<p1>{PROV})\s+to\s+)?(?P<verb>summari[sz]e|review|explain)\s+"
@@ -101,9 +102,8 @@ def route_web(text: str) -> str | None:
     except Exception as e:
         return f"❌ Web action failed: {e}"
 
-    if "youtube" in t:
-        return None
- 
+    about_youtube = "youtube" in t          # such a sentence is never a web SEARCH, but it can still be a question for an AI
+
     try:
         # 1. screen debug (the action itself asks before anything is captured or uploaded)
         if SCREEN_RE.search(raw):
@@ -121,6 +121,10 @@ def route_web(text: str) -> str | None:
             if q:
                 return web_actions.followup(q)
  
+        # 3a. talk to the web AIs, in any of the many ways people say it (brain/ai_commands.py)
+        if req := ai_commands.parse(raw):
+            return ai_commands.run(req, web_actions)
+
         # 3b. "go to gemini and say hi" / "tell claude hello"
         for rx in (GO_ASK_RE, TELL_RE):
             if (m := rx.match(raw)) and m["q"].strip():
@@ -140,7 +144,7 @@ def route_web(text: str) -> str | None:
  
         # 6. web search ("search for the files in downloads" is left for the file tools,
         #    but "search the web for ..." and "google ..." always mean the web)
-        if m := SEARCH_RE.match(raw):
+        if (m := SEARCH_RE.match(raw)) and not about_youtube:
             cmd = m["cmd"].lower()
             if cmd in ("search for", "look up") and LOCAL_WORDS.search(t):
                 return None
@@ -149,7 +153,7 @@ def route_web(text: str) -> str | None:
                 return web_actions.search_web(q)
  
         # 7. news (search() already switches to news mode when the query contains "news")
-        if NEWS_RE.search(raw):
+        if NEWS_RE.search(raw) and not about_youtube:
             q = re.sub(r"^" + PRE + r"(?:what(?:'s| is)\s+)?(?:the\s+)?", "", raw, flags=re.I).strip()
             q = re.sub(r"\bnews\s+(?:about|on)\s+", "news ", q, flags=re.I).rstrip("?!. ")   # "news about X" -> "news X"
             return web_actions.search_web(q or raw)
@@ -157,3 +161,4 @@ def route_web(text: str) -> str | None:
         return f"❌ Web action failed: {e}"
  
     return None
+ 
